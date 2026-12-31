@@ -256,8 +256,9 @@ export function rejectFunctionText(value: unknown, root: string, instead: string
   }
 }
 
+// No two parts next to each other can match the same text, so a long value that isn't a function fails fast.
 const FUNCTION =
-  /^\s*(?:async\s+)?(?:function\s*[\w$]*\s*\([^)]*\)\s*\{|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
+  /^\s*(?:async\s+)?(?:function(?:\s+[\w$]+)?\s*\([^)]*\)\s*\{|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
 const CALLBACKS = new Set([
   "formatter",
   "valueFormatter",

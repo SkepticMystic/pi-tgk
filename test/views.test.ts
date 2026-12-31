@@ -31,7 +31,7 @@ function setup({ draws = true, liveViews = 6 } = {}) {
     requestRender() {},
   };
   const screen = new Screen();
-  screen.graphics = { mode: draws ? "png" : "none", tmux: false, terminal: "test", reason: "" };
+  screen.graphics = { ...screen.graphics, mode: draws ? "png" : "none" };
   screen.attach(tui as unknown as TUI);
   const views = new Views({
     screen,
@@ -52,6 +52,7 @@ function setup({ draws = true, liveViews = 6 } = {}) {
     confirm: "never",
     approved: false,
     canDraw: () => screen.canDraw,
+    onApproved: () => {},
     progress: new Set(),
   };
   const requests = () =>
@@ -215,7 +216,7 @@ test("a restored view draws its saved picture, again after a mode switch, and ru
   const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
   await views.stop();
   const screen = new Screen();
-  screen.graphics = { mode: "png", tmux: false, terminal: "", reason: "" };
+  screen.graphics = { ...screen.graphics, mode: "png" };
   screen.attach(tui as unknown as TUI);
   const later = new Views({
     screen,

@@ -6,10 +6,14 @@ import { spawn } from "node:child_process";
 const FAIL_MS = 1000;
 
 /**
- * Opens a web address, or copies it if there is no browser to open here: over SSH, it would start on the
- * wrong machine. Resolves with what happened, in words for the user.
+ * Opens a web address, or copies it if there is no browser to open here: when pi is `remote`, it would start
+ * on the wrong machine. Resolves with what happened, in words for the user.
  */
-export function browse(address: string, copy: (text: string) => void): Promise<string> {
+export function browse(
+  address: string,
+  remote: boolean,
+  copy: (text: string) => void,
+): Promise<string> {
   const { href, protocol } = new URL(address);
   if (protocol !== "http:" && protocol !== "https:") {
     // The page chooses its address, and other schemes can start other programs.
@@ -19,7 +23,7 @@ export function browse(address: string, copy: (text: string) => void): Promise<s
     copy(href);
     return "Copied the address to open in your browser";
   };
-  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) {
+  if (remote) {
     return Promise.resolve(copied());
   }
   return new Promise<boolean>((resolve) => {

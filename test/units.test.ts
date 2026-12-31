@@ -94,6 +94,24 @@ test("graphics need a terminal that draws placeholders", () => {
   );
 });
 
+test("what a terminal can do is worked out along with its name", () => {
+  const auto = { graphics: "auto", transport: "auto" } as const;
+  const traits = (...args: Parameters<typeof chooseGraphics>) => {
+    const { remote, pixelMouse } = chooseGraphics(...args);
+    return { remote, pixelMouse };
+  };
+  const ghostty = { TERM_PROGRAM: "ghostty" };
+  assert.deepEqual(traits(ghostty, auto), { remote: false, pixelMouse: true });
+  for (const name of ["SSH_CONNECTION", "SSH_TTY"]) {
+    assert.deepEqual(traits({ ...ghostty, [name]: "1" }, auto), { remote: true, pixelMouse: true });
+  }
+  assert.equal(traits({ TERM_PROGRAM: "iTerm.app" }, auto).pixelMouse, false);
+  const tmux = { client: "xterm-ghostty", passthrough: "all" } as const;
+  assert.deepEqual(traits({ SSH_TTY: "1" }, auto, tmux), { remote: true, pixelMouse: false });
+  // It's needed even where no pictures can be drawn.
+  assert.equal(traits({ SSH_TTY: "1" }, { ...auto, graphics: "off" }).remote, true);
+});
+
 test("input must name exactly one source", () => {
   assert.throws(() => wantedFrom({}, "/w"), /Provide one thing/);
   assert.throws(() => wantedFrom({ url: "a.com", svg: "<svg/>" }, "/w"), /url and svg/);
@@ -205,12 +223,10 @@ test("an SVG is named by its own title, not by a tooltip on a shape", () => {
 
 test("pages open in the browser, or are copied where there is none", async () => {
   const directory = mkdtempSync(join(tmpdir(), "pi-tgk-browse-"));
-  const { PATH, SSH_CONNECTION, SSH_TTY } = process.env;
+  const { PATH } = process.env;
   const copied: string[] = [];
-  const go = (url: string) => browse(url, (text) => copied.push(text));
+  const go = (url: string, remote = false) => browse(url, remote, (text) => copied.push(text));
   try {
-    delete process.env.SSH_CONNECTION;
-    delete process.env.SSH_TTY;
     const opened = join(directory, "opened");
     const opener = (script: string) => {
       for (const name of ["open", "xdg-open"]) {
@@ -229,11 +245,9 @@ test("pages open in the browser, or are copied where there is none", async () =>
     process.env.PATH = join(directory, "nothing");
     assert.match(await go("https://b.com"), /Copied/);
     process.env.PATH = directory;
-    process.env.SSH_CONNECTION = "1";
-    assert.match(await go("https://c.com"), /Copied/);
+    assert.match(await go("https://c.com", true), /Copied/);
     assert.deepEqual(copied, ["https://b.com/", "https://c.com/"]);
     assert.throws(() => go("file:///etc/passwd"), /Not a web address/);
-    delete process.env.SSH_CONNECTION;
     // xdg-open starts, then finds no browser.
     opener("exit 3");
     assert.match(await go("https://d.com"), /Copied/);
@@ -247,10 +261,7 @@ test("pages open in the browser, or are copied where there is none", async () =>
     assert.deepEqual(copied, []);
   } finally {
     vi.useRealTimers();
-    for (const [name, value] of Object.entries({ PATH, SSH_CONNECTION, SSH_TTY })) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    process.env.PATH = PATH;
     rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -274,6 +285,14 @@ test("functions written as JSON strings are rejected, and ordinary text is not",
     yAxis: { axisLabel: { formatter: "{value} ms" } },
     xAxis: { data: ["x => y"] },
   });
+  for (const formatter of ["function(p){}", "async function named (p) {}", "async x => x"]) {
+    assert.throws(() => reject({ formatter }), /chart\.formatter/, formatter);
+  }
+  const started = performance.now();
+  for (const start of ["function", "async", "function a", "(", ""]) {
+    reject({ formatter: `${start}${" ".repeat(100_000)}!` });
+  }
+  assert.ok(performance.now() - started < 1000, "took too long over text that isn't a function");
 });
 
 test("loopback addresses are local and lookalikes are not", () => {
@@ -423,7 +442,7 @@ test("the mouse is followed to the pixel where the terminal can", () => {
   const before = getCellDimensions();
   const ghostty = {
     tui: { mode: "regular" },
-    graphics: { mode: "shm", tmux: false, terminal: "Ghostty", reason: "" },
+    graphics: { pixelMouse: true },
   };
   const move = ({ component, sent }: Opened, x: number, y: number) => {
     component.handleInput(`\x1b[<35;${x};${y}M`);
@@ -441,9 +460,7 @@ test("the mouse is followed to the pixel where the terminal can", () => {
     assert.equal(usesPixels(ghostty), false, "the cell size isn't known");
     setCellDimensions({ widthPx: 10, heightPx: 20 });
     assert.equal(usesPixels({ ...ghostty, tui: { mode: "fullscreen" } }), false);
-    for (const change of [{ tmux: true }, { terminal: "iTerm2" }]) {
-      assert.equal(usesPixels({ ...ghostty, graphics: { ...ghostty.graphics, ...change } }), false);
-    }
+    assert.equal(usesPixels({ ...ghostty, graphics: { pixelMouse: false } }), false);
     const screen = { ...ghostty, cols: 80 };
     const view = fullScreen({}, screen);
     assert.ok(view.written.join("").includes("\x1b[?1016h"));
@@ -642,18 +659,21 @@ test("an error shows below the view, without hiding the way back or a tooltip", 
 
 test("the zoom keys are offered only where the terminal passes them on", () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-  const hint = (terminal: string, on: string) => {
+  const auto = { graphics: "auto", transport: "auto" } as const;
+  const hint = (term: string, on: string, inTmux = false) => {
     Object.defineProperty(process, "platform", { ...platform, value: on });
-    const graphics = { mode: "png", tmux: false, terminal, reason: "" };
+    const graphics = inTmux
+      ? chooseGraphics({}, auto, { client: term, passthrough: "all" })
+      : chooseGraphics({ TERM: term }, auto);
     return fullScreen({ kind: "html" }, { graphics }).component.render(120).at(-1)!;
   };
   try {
-    for (const terminal of ["Ghostty", "Ghostty in tmux"]) {
-      assert.match(hint(terminal, "linux"), /− \+ above to zoom/);
-      assert.doesNotMatch(hint(terminal, "linux"), /Ctrl\+−/);
+    for (const inTmux of [false, true]) {
+      assert.match(hint("xterm-ghostty", "linux", inTmux), /− \+ above to zoom/);
+      assert.doesNotMatch(hint("xterm-ghostty", "linux", inTmux), /Ctrl\+−/);
     }
-    assert.match(hint("Ghostty", "darwin"), /Ctrl\+−\/\+ zoom/);
-    assert.match(hint("kitty", "linux"), /Ctrl\+−\/\+ zoom/);
+    assert.match(hint("xterm-ghostty", "darwin"), /Ctrl\+−\/\+ zoom/);
+    assert.match(hint("xterm-kitty", "linux"), /Ctrl\+−\/\+ zoom/);
   } finally {
     Object.defineProperty(process, "platform", platform);
   }

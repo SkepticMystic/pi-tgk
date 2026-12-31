@@ -13,6 +13,13 @@ export type Graphics = {
   /** How to get frames from the renderer, or `none` if this terminal can't show live views. */
   mode: "shm" | "png" | "none";
   tmux: boolean;
+  /** Whether pi runs on another machine than the terminal, over SSH. */
+  remote: boolean;
+  /** Whether the terminal can report the mouse in pixels. */
+  pixelMouse: boolean;
+  /** Whether the terminal keeps Ctrl+− and Ctrl++ for its own font size. */
+  keepsZoomKeys: boolean;
+  /** The terminal's name, for people to read. */
   terminal: string;
   /** Why the mode was chosen, for `/tgk status`. */
   reason: string;
@@ -46,11 +53,17 @@ export function chooseGraphics(
   const terminal = inTmux
     ? terminalOf({ TERM: tmux.client, TERM_PROGRAM: tmux.client })
     : terminalOf(env);
-  const name = `${terminal ?? "unrecognized terminal"}${inTmux ? " in tmux" : ""}`;
+  const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY);
+  // Shared memory and a mouse in pixels go wrong without a sign of it, so use them only where they're known to work.
+  const proven = !inTmux && (terminal === "Ghostty" || terminal === "kitty");
   const choice = (mode: Graphics["mode"], reason: string): Graphics => ({
     mode,
     tmux: inTmux,
-    terminal: name,
+    remote,
+    pixelMouse: proven,
+    // On macOS it uses Cmd for them.
+    keepsZoomKeys: terminal === "Ghostty" && process.platform !== "darwin",
+    terminal: `${terminal ?? "unrecognized terminal"}${inTmux ? " in tmux" : ""}`,
     reason,
   });
   if (config.graphics === "off") {
@@ -68,7 +81,6 @@ export function chooseGraphics(
       'not known to draw Unicode placeholders; set "graphics": "on" to try anyway',
     );
   }
-  const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY);
   // With "on", tmux drops what a hidden window sends and says nothing.
   const lossy =
     tmux?.passthrough === "on"
@@ -77,8 +89,8 @@ export function chooseGraphics(
   if (config.transport !== "auto") {
     return choice(config.transport, `set by "transport"${lossy}`);
   }
-  // A frame in shared memory leaks if the terminal never reads it, so use it only where it's known to work.
-  const local = !remote && !inTmux && (terminal === "Ghostty" || terminal === "kitty");
+  // A frame in shared memory leaks if the terminal never reads it.
+  const local = proven && !remote;
   return choice(
     local ? "shm" : "png",
     `${local ? "local terminal" : remote ? "over SSH" : "inline pixels"}${lossy}`,
@@ -114,6 +126,9 @@ export class Screen {
   graphics: Graphics = {
     mode: "none",
     tmux: false,
+    remote: false,
+    pixelMouse: false,
+    keepsZoomKeys: false,
     terminal: "unknown",
     reason: "not checked yet",
   };

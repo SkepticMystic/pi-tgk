@@ -114,6 +114,8 @@ export type Host = {
   confirm: "never" | "remote" | "always";
   /** The user said to stop asking. */
   approved: boolean;
+  /** Called when they do. */
+  onApproved: () => void;
   /** Listeners for install progress, one per waiting call. */
   progress: Set<(message: string) => void>;
 };
@@ -248,6 +250,7 @@ async function approve(
   // Parallel calls ask at the same time, so a plain "Show" must not undo another call's answer.
   if (choice !== "Show") {
     host.approved = true;
+    host.onApproved();
   }
 }
 

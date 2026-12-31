@@ -521,6 +521,18 @@ test("replies never show what needs approval, and stay as written without graphi
   assert.deepEqual([await rules(pi), await rules(strict), await rules(plain)], [2, 1, 1]);
 });
 
+test("blocks left for approval are drawn once the user stops being asked", async () => {
+  const pi = await load({ config: { confirm: "always" } });
+  assert.equal(pi.reply(CHART), CHART);
+  await pi.show({ chart: {} });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(pi.refreshes(), 0, "a plain Show settles nothing for the others");
+  pi.ctx.ui.select = async (_title, options) => options[1]!;
+  await pi.show({ chart: {} });
+  await until(() => pi.refreshes() === 1);
+  assert.match(pi.reply(CHART), /\u{10EEEE}/u);
+});
+
 test("unsupported terminals say so and never receive graphics", async () => {
   const pi = await load({ term: "WezTerm" });
   const args = { chart: {} };

@@ -100,6 +100,7 @@ export default function tgk(pi: ExtensionAPI): void {
     confirm: config.confirm,
     approved: false,
     canDraw: () => screen.canDraw,
+    onApproved: () => replies.retry(),
     progress: new Set(),
   };
 
@@ -124,7 +125,7 @@ export default function tgk(pi: ExtensionAPI): void {
             screen,
             theme,
             close: () => done(),
-            browse: (url) => browse(url, copy),
+            browse: (url) => browse(url, screen.graphics.remote, copy),
           }),
         {
           overlay: true,
@@ -444,12 +445,9 @@ export default function tgk(pi: ExtensionAPI): void {
     });
     // Later theme changes arrive through the widget's invalidate().
     matchTheme();
+    screen.redraw();
     // A resumed session's replies may have been drawn before it was known that pictures can be.
-    if (replies.missed && screen.canDraw) {
-      screen.refresh();
-    } else {
-      screen.redraw();
-    }
+    replies.retry();
   });
 
   pi.on("session_shutdown", async ({ reason }) => {

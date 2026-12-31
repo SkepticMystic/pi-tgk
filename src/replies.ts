@@ -37,8 +37,8 @@ export class Replies {
   /** The views in replies, with the Markdown last drawn for each and the width it was for. */
   readonly #drawn = new Map<View, { text: string; width: number }>();
   #refreshing = false;
-  /** Whether a block was left as it is because pictures couldn't be drawn, or not yet. */
-  missed = false;
+  /** Whether a block was left as it is because it couldn't be drawn, or needed approval. */
+  #missed = false;
 
   constructor(options: RepliesOptions) {
     this.#options = options;
@@ -57,7 +57,7 @@ export class Replies {
     }
     const theme = this.#options.theme();
     if (!this.#options.screen.canDraw || theme === undefined) {
-      this.missed = true;
+      this.#missed = true;
       return markdown;
     }
     // Only the blocks matter here, and this runs for every piece of a reply that arrives, so skip the text in them.
@@ -103,6 +103,7 @@ export class Replies {
     }
     const { views } = this.#options.host;
     if (needsApproval(this.#options.host, wanted.spec.url)) {
+      this.#missed = true;
       return "";
     }
     // The same block always gets the same id, so that a resumed session finds its picture. When the file it names
@@ -145,6 +146,14 @@ export class Replies {
     const title = printable(view.title ?? "").replace(/\s+/g, " ");
     // Two spaces at the end of a line keep the next one from joining it.
     return [heading(options, title, width, true), ...rows].map(codeSpan).join("  \n");
+  }
+
+  /** Draws the blocks that were left as they are, if that may be possible now. */
+  retry(): void {
+    if (this.#missed && this.#options.screen.canDraw) {
+      this.#missed = false;
+      this.#refresh();
+    }
   }
 
   #refresh(): void {
