@@ -3,34 +3,24 @@
   "version": "0.1.0",
   "description": "Live, interactive charts, web pages, SVGs and images inside the pi terminal, powered by Terminal Graphics Kit (tgk.dev)",
   "keywords": [
-    "pi-package",
-    "pi",
-    "pi-extension",
-    "tgk",
-    "terminal-graphics",
     "charts",
     "echarts",
+    "kitty-graphics",
+    "pi",
+    "pi-extension",
+    "pi-package",
+    "terminal-graphics",
+    "tgk",
     "visualization",
-    "web-preview",
-    "kitty-graphics"
+    "web-preview"
   ],
+  "homepage": "https://github.com/SkepticMystic/pi-tgk#readme",
+  "bugs": "https://github.com/SkepticMystic/pi-tgk/issues",
   "license": "MIT",
   "author": "SkepticMystic",
-  "homepage": "https://github.com/SkepticMystic/pi-tgk#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/SkepticMystic/pi-tgk.git"
-  },
-  "bugs": "https://github.com/SkepticMystic/pi-tgk/issues",
-  "type": "module",
-  "pi": {
-    "extensions": [
-      "./src/index.ts"
-    ],
-    "skills": [
-      "./skills"
-    ],
-    "image": "https://raw.githubusercontent.com/SkepticMystic/pi-tgk/main/docs/inline.png"
   },
   "files": [
     "src",
@@ -40,8 +30,10 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
-  "engines": {
-    "node": ">=22.19"
+  "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "test": "vp test run",
@@ -49,11 +41,6 @@
     "prepublishOnly": "pnpm run check",
     "prepare": "vp config --no-agent || true",
     "fix": "vp check --fix"
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
-    "typebox": "*"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.12.0",
@@ -64,9 +51,22 @@
     "typescript": "^7.1.2",
     "vite-plus": "1.12.0"
   },
-  "publishConfig": {
-    "access": "public",
-    "provenance": true
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
   },
-  "packageManager": "pnpm@12.31.0"
+  "engines": {
+    "node": ">=22.19"
+  },
+  "packageManager": "pnpm@12.31.0",
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ],
+    "image": "https://raw.githubusercontent.com/SkepticMystic/pi-tgk/main/docs/inline.png"
+  }
 }

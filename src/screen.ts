@@ -1,160 +1,190 @@
 // The terminal side: decides whether pictures can be drawn, and writes them.
 
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import type { TUI } from '@earendil-works/pi-tui'
-import type { Config } from './config.ts'
-import { type Cells, type Pixels, remove, transmit } from './kitty.ts'
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { TUI } from "@earendil-works/pi-tui";
+import type { Config } from "./config.ts";
+import { type Cells, type Pixels, remove, transmit } from "./kitty.ts";
 
-const run = promisify(execFile)
-const DRAIN_MS = 1000
+const run = promisify(execFile);
+const DRAIN_MS = 1000;
 
 export type Graphics = {
   /** How to get frames from the renderer, or `none` if this terminal can't show live views. */
-  mode: 'shm' | 'png' | 'none'
-  tmux: boolean
-  terminal: string
+  mode: "shm" | "png" | "none";
+  tmux: boolean;
+  terminal: string;
   /** Why the mode was chosen, for `/tgk status`. */
-  reason: string
-}
+  reason: string;
+};
 
-export type Environment = Readonly<Record<string, string | undefined>>
-export type TmuxInfo = { client: string; passthrough: 'off' | 'on' | 'all' }
+export type Environment = Readonly<Record<string, string | undefined>>;
+export type TmuxInfo = { client: string; passthrough: "off" | "on" | "all" };
 
 // Terminals known to draw Unicode placeholders. WezTerm, for one, supports Kitty graphics without them.
 function terminalOf(env: Environment): string | undefined {
-  const program = env.TERM_PROGRAM?.toLowerCase() ?? ''
-  const term = env.TERM?.toLowerCase() ?? ''
+  const program = env.TERM_PROGRAM?.toLowerCase() ?? "";
+  const term = env.TERM?.toLowerCase() ?? "";
   // Multiplexing apps come first: variables from the terminal around them can leak in.
-  if (env.HC_TERMINAL_ID || program === 'herdr') return 'Herdr'
-  if (env.CMUX_SURFACE_ID) return 'cmux'
+  if (env.HC_TERMINAL_ID || program === "herdr") return "Herdr";
+  if (env.CMUX_SURFACE_ID) return "cmux";
   // tmux gives the name the terminal reports for itself, with its version: "iTerm2 3.6.1 xterm-256color".
-  if (/^rex\b/.test(program)) return 'Rex'
-  if (program === 'ghostty' || term.includes('ghostty')) return 'Ghostty'
-  if (/^iterm(?:2|\.app)\b/.test(program) || env.LC_TERMINAL?.toLowerCase() === 'iterm2') return 'iTerm2'
-  if (term.includes('kitty')) return 'kitty'
-  return undefined
+  if (/^rex\b/.test(program)) return "Rex";
+  if (program === "ghostty" || term.includes("ghostty")) return "Ghostty";
+  if (/^iterm(?:2|\.app)\b/.test(program) || env.LC_TERMINAL?.toLowerCase() === "iterm2")
+    return "iTerm2";
+  if (term.includes("kitty")) return "kitty";
+  return undefined;
 }
 
-export function chooseGraphics(env: Environment, config: Pick<Config, 'graphics' | 'transport'>, tmux?: TmuxInfo): Graphics {
-  const inTmux = tmux !== undefined
-  const terminal = inTmux ? terminalOf({ TERM: tmux.client, TERM_PROGRAM: tmux.client }) : terminalOf(env)
-  const name = `${terminal ?? 'unrecognized terminal'}${inTmux ? ' in tmux' : ''}`
-  const choice = (mode: Graphics['mode'], reason: string): Graphics => ({ mode, tmux: inTmux, terminal: name, reason })
-  if (config.graphics === 'off') {
-    return choice('none', 'turned off by the "graphics" setting')
+export function chooseGraphics(
+  env: Environment,
+  config: Pick<Config, "graphics" | "transport">,
+  tmux?: TmuxInfo,
+): Graphics {
+  const inTmux = tmux !== undefined;
+  const terminal = inTmux
+    ? terminalOf({ TERM: tmux.client, TERM_PROGRAM: tmux.client })
+    : terminalOf(env);
+  const name = `${terminal ?? "unrecognized terminal"}${inTmux ? " in tmux" : ""}`;
+  const choice = (mode: Graphics["mode"], reason: string): Graphics => ({
+    mode,
+    tmux: inTmux,
+    terminal: name,
+    reason,
+  });
+  if (config.graphics === "off") {
+    return choice("none", 'turned off by the "graphics" setting');
   }
-  if (inTmux && tmux.passthrough === 'off') {
-    return choice('none', 'tmux blocks graphics; run: tmux set -g allow-passthrough all')
+  if (inTmux && tmux.passthrough === "off") {
+    return choice("none", "tmux blocks graphics; run: tmux set -g allow-passthrough all");
   }
   if (!inTmux && (env.ZELLIJ || env.STY)) {
-    return choice('none', 'Zellij and screen don’t pass graphics through')
+    return choice("none", "Zellij and screen don’t pass graphics through");
   }
-  if (terminal === undefined && config.graphics !== 'on') {
-    return choice('none', 'not known to draw Unicode placeholders; set "graphics": "on" to try anyway')
+  if (terminal === undefined && config.graphics !== "on") {
+    return choice(
+      "none",
+      'not known to draw Unicode placeholders; set "graphics": "on" to try anyway',
+    );
   }
-  const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY)
+  const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY);
   // With "on", tmux drops what a hidden window sends and says nothing.
   const lossy =
-    tmux?.passthrough === 'on' ? '; tmux loses pictures sent while its window is hidden, unless allow-passthrough is "all"' : ''
-  if (config.transport !== 'auto') {
-    return choice(config.transport, `set by "transport"${lossy}`)
+    tmux?.passthrough === "on"
+      ? '; tmux loses pictures sent while its window is hidden, unless allow-passthrough is "all"'
+      : "";
+  if (config.transport !== "auto") {
+    return choice(config.transport, `set by "transport"${lossy}`);
   }
   // A frame in shared memory leaks if the terminal never reads it, so use it only where it's known to work.
-  const local = !remote && !inTmux && (terminal === 'Ghostty' || terminal === 'kitty')
-  return choice(local ? 'shm' : 'png', `${local ? 'local terminal' : remote ? 'over SSH' : 'inline pixels'}${lossy}`)
+  const local = !remote && !inTmux && (terminal === "Ghostty" || terminal === "kitty");
+  return choice(
+    local ? "shm" : "png",
+    `${local ? "local terminal" : remote ? "over SSH" : "inline pixels"}${lossy}`,
+  );
 }
 
-export async function detectGraphics(config: Pick<Config, 'graphics' | 'transport'>): Promise<Graphics> {
-  const { env } = process
+export async function detectGraphics(
+  config: Pick<Config, "graphics" | "transport">,
+): Promise<Graphics> {
+  const { env } = process;
   if (!env.TMUX) {
-    return chooseGraphics(env, config)
+    return chooseGraphics(env, config);
   }
   const ask = async (args: string[]) => {
     try {
-      return (await run('tmux', args, { timeout: 1000 })).stdout.trim()
+      return (await run("tmux", args, { timeout: 1000 })).stdout.trim();
     } catch {
-      return ''
+      return "";
     }
-  }
-  const pane = env.TMUX_PANE ? ['-t', env.TMUX_PANE] : []
+  };
+  const pane = env.TMUX_PANE ? ["-t", env.TMUX_PANE] : [];
   const [client, passthrough] = await Promise.all([
-    ask(['display-message', '-p', ...pane, '#{client_termtype} #{client_termname}']),
-    ask(['show-options', '-Apv', ...pane, 'allow-passthrough']),
-  ])
-  return chooseGraphics(env, config, { client, passthrough: passthrough === 'on' || passthrough === 'all' ? passthrough : 'off' })
+    ask(["display-message", "-p", ...pane, "#{client_termtype} #{client_termname}"]),
+    ask(["show-options", "-Apv", ...pane, "allow-passthrough"]),
+  ]);
+  return chooseGraphics(env, config, {
+    client,
+    passthrough: passthrough === "on" || passthrough === "all" ? passthrough : "off",
+  });
 }
 
 export class Screen {
-  graphics: Graphics = { mode: 'none', tmux: false, terminal: 'unknown', reason: 'not checked yet' }
-  #tui: TUI | undefined
+  graphics: Graphics = {
+    mode: "none",
+    tmux: false,
+    terminal: "unknown",
+    reason: "not checked yet",
+  };
+  #tui: TUI | undefined;
 
   attach(tui: TUI): void {
-    this.#tui = tui
+    this.#tui = tui;
   }
 
   detach(): void {
-    this.#tui = undefined
+    this.#tui = undefined;
   }
 
   get tui(): TUI | undefined {
-    return this.#tui
+    return this.#tui;
   }
 
   get canDraw(): boolean {
-    return this.graphics.mode !== 'none'
+    return this.graphics.mode !== "none";
   }
 
   get rows(): number {
-    return this.#tui?.terminal.rows ?? process.stdout.rows ?? 40
+    return this.#tui?.terminal.rows ?? process.stdout.rows ?? 40;
   }
 
   get cols(): number {
-    return this.#tui?.terminal.columns ?? process.stdout.columns ?? 100
+    return this.#tui?.terminal.columns ?? process.stdout.columns ?? 100;
   }
 
   /** Images belong to one terminal screen, so they must be sent again when this changes. */
   get surface(): string {
-    return this.#tui?.mode ?? ''
+    return this.#tui?.mode ?? "";
   }
 
   redraw(): void {
-    this.#tui?.requestRender()
+    this.#tui?.requestRender();
   }
 
   /** Returns false if there is no terminal to draw on. */
   draw(id: number, cells: Cells, pixels: Pixels): boolean {
     if (this.#tui === undefined || !this.canDraw) {
-      return false
+      return false;
     }
     // One write per picture: pi writes whole frames too, so the two can't interleave.
-    this.#tui.terminal.write(transmit(id, cells, pixels, this.graphics.tmux))
-    return true
+    this.#tui.terminal.write(transmit(id, cells, pixels, this.graphics.tmux));
+    return true;
   }
 
   remove(id: number): void {
     if (this.canDraw) {
-      this.#tui?.terminal.write(remove(id, this.graphics.tmux))
+      this.#tui?.terminal.write(remove(id, this.graphics.tmux));
     }
   }
 
   write(data: string): void {
-    this.#tui?.terminal.write(data)
+    this.#tui?.terminal.write(data);
   }
 
   /** Resolves once the terminal has caught up, so a slow connection lowers the frame rate instead of queueing frames. */
   drained(): Promise<void> {
     if (!process.stdout.writableNeedDrain) {
-      return Promise.resolve()
+      return Promise.resolve();
     }
-    return new Promise(resolve => {
+    return new Promise((resolve) => {
       const finish = () => {
-        clearTimeout(timer)
-        process.stdout.off('drain', finish)
-        resolve()
-      }
-      const timer = setTimeout(finish, DRAIN_MS)
-      process.stdout.once('drain', finish)
-    })
+        clearTimeout(timer);
+        process.stdout.off("drain", finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, DRAIN_MS);
+      process.stdout.once("drain", finish);
+    });
   }
 }

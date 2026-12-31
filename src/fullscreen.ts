@@ -1,6 +1,6 @@
 // The full-screen view: a toolbar, the live picture, and a status line. Forwards mouse and keyboard to the page.
 
-import type { Theme } from '@earendil-works/pi-coding-agent'
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   decodePrintableKey,
@@ -10,415 +10,451 @@ import {
   type TuiMouseEventResult,
   truncateToWidth,
   visibleWidth,
-} from '@earendil-works/pi-tui'
-import { type Cells, MAX_CELLS, placeholderRows } from './kitty.ts'
-import type { Screen } from './screen.ts'
-import { clamp, isPage, KIND_NAMES, keepsOwnSize, printable } from './specs.ts'
-import type { Dialog, MenuItem, View, Views } from './views.ts'
+} from "@earendil-works/pi-tui";
+import { type Cells, MAX_CELLS, placeholderRows } from "./kitty.ts";
+import type { Screen } from "./screen.ts";
+import { clamp, isPage, KIND_NAMES, keepsOwnSize, printable } from "./specs.ts";
+import type { Dialog, MenuItem, View, Views } from "./views.ts";
 
-const ZOOMS = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]
-const PASTE = /^\x1b\[200~([\s\S]*?)(?:\x1b\[201~)?$/
-const SGR_MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/
+const ZOOMS = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+const PASTE = /^\x1b\[200~([\s\S]*?)(?:\x1b\[201~)?$/;
+const SGR_MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/;
 // In regular mode pi leaves the mouse to the terminal, so ask for it while the view is open.
-const MOUSE_ON = '\x1b[?1000h\x1b[?1003h\x1b[?1006h'
-const MOUSE_OFF = '\x1b[?1006l\x1b[?1003l\x1b[?1000l'
+const MOUSE_ON = "\x1b[?1000h\x1b[?1003h\x1b[?1006h";
+const MOUSE_OFF = "\x1b[?1006l\x1b[?1003l\x1b[?1000l";
 
-export type Key = { key: string; ctrl: boolean; shift: boolean; alt: boolean }
-type Button = { label: string; dim?: boolean; press: () => void }
-type Spot = Pick<TuiMouseEvent, 'x' | 'y' | 'shift' | 'alt' | 'ctrl'>
+export type Key = { key: string; ctrl: boolean; shift: boolean; alt: boolean };
+type Button = { label: string; dim?: boolean; press: () => void };
+type Spot = Pick<TuiMouseEvent, "x" | "y" | "shift" | "alt" | "ctrl">;
 
 export class FullScreen implements Component {
-  readonly capturesViewportInput = true
-  readonly #view: View
-  readonly #views: Views
-  readonly #screen: Screen
-  readonly #theme: Theme
-  readonly #close: () => void
-  readonly #browse: (url: string) => Promise<string>
-  readonly #ownsMouse: boolean
-  #hits: Array<{ from: number; to: number; press: () => void }> = []
-  #choice = 0
+  readonly capturesViewportInput = true;
+  readonly #view: View;
+  readonly #views: Views;
+  readonly #screen: Screen;
+  readonly #theme: Theme;
+  readonly #close: () => void;
+  readonly #browse: (url: string) => Promise<string>;
+  readonly #ownsMouse: boolean;
+  #hits: Array<{ from: number; to: number; press: () => void }> = [];
+  #choice = 0;
   /** The menu that `#choice` belongs to. */
-  #menu: View['menu']
+  #menu: View["menu"];
   /** The picture and the space around it, kept because every mouse movement makes pi render again. */
-  #body: readonly string[] = []
-  #bodyKey = ''
-  #offset = { x: 0, y: 0 }
+  #body: readonly string[] = [];
+  #bodyKey = "";
+  #offset = { x: 0, y: 0 };
   /** Whether the page has the pointer, and whether a button pressed on it is still down. */
-  #inside = false
-  #pressed = false
+  #inside = false;
+  #pressed = false;
   /** The first half of a character that takes two UTF-16 units. */
-  #half = ''
+  #half = "";
 
   constructor(options: {
-    view: View
-    views: Views
-    screen: Screen
-    theme: Theme
-    close: () => void
+    view: View;
+    views: Views;
+    screen: Screen;
+    theme: Theme;
+    close: () => void;
     /** Opens an address in the user's own browser, and resolves with what to tell them. */
-    browse: (url: string) => Promise<string>
+    browse: (url: string) => Promise<string>;
   }) {
-    this.#view = options.view
-    this.#views = options.views
-    this.#screen = options.screen
-    this.#theme = options.theme
-    this.#close = options.close
-    this.#browse = options.browse
-    this.#ownsMouse = options.screen.tui?.mode === 'regular'
+    this.#view = options.view;
+    this.#views = options.views;
+    this.#screen = options.screen;
+    this.#theme = options.theme;
+    this.#close = options.close;
+    this.#browse = options.browse;
+    this.#ownsMouse = options.screen.tui?.mode === "regular";
     if (this.#ownsMouse) {
-      this.#screen.write(MOUSE_ON)
-      process.once('exit', this.#restoreMouse)
+      this.#screen.write(MOUSE_ON);
+      process.once("exit", this.#restoreMouse);
     }
-    void this.#views.openFull(this.#view, this.#stage())
+    void this.#views.openFull(this.#view, this.#stage());
   }
 
   readonly #restoreMouse = () => {
-    process.stdout.write(MOUSE_OFF)
-  }
+    process.stdout.write(MOUSE_OFF);
+  };
 
   dispose(): void {
     if (this.#ownsMouse) {
       // Straight to stdout: when pi is shutting down, the screen is already detached.
-      this.#restoreMouse()
-      process.off('exit', this.#restoreMouse)
+      this.#restoreMouse();
+      process.off("exit", this.#restoreMouse);
     }
-    this.#views.closeFull(this.#view)
+    this.#views.closeFull(this.#view);
   }
 
   /** The room between the toolbar and the status line. */
   #stage(): Cells {
-    return { cols: clamp(this.#screen.cols, 8, MAX_CELLS), rows: clamp(this.#screen.rows - 2, 2, MAX_CELLS) }
+    return {
+      cols: clamp(this.#screen.cols, 8, MAX_CELLS),
+      rows: clamp(this.#screen.rows - 2, 2, MAX_CELLS),
+    };
   }
 
   invalidate(): void {}
 
   render(width: number): string[] {
-    const view = this.#view
-    const stage = this.#stage()
-    this.#views.fitFull(view, stage)
-    this.#layOut(view.cells.full, stage.rows, width)
-    return [this.#toolbar(width), ...this.#body, this.#footer(width)]
+    const view = this.#view;
+    const stage = this.#stage();
+    this.#views.fitFull(view, stage);
+    this.#layOut(view.cells.full, stage.rows, width);
+    return [this.#toolbar(width), ...this.#body, this.#footer(width)];
   }
 
   /** Centers the picture on the stage. */
   #layOut(cells: Cells | undefined, rows: number, width: number): void {
-    const key = `${width} ${rows} ${cells?.cols} ${cells?.rows}`
+    const key = `${width} ${rows} ${cells?.cols} ${cells?.rows}`;
     if (key === this.#bodyKey) {
-      return
+      return;
     }
-    this.#bodyKey = key
-    const picture = cells === undefined ? [] : placeholderRows(this.#view.images.full, cells, width)
+    this.#bodyKey = key;
+    const picture =
+      cells === undefined ? [] : placeholderRows(this.#view.images.full, cells, width);
     this.#offset = {
       x: cells === undefined ? 0 : Math.max(0, Math.floor((width - cells.cols) / 2)),
       y: Math.max(0, Math.floor((rows - picture.length) / 2)),
-    }
-    const left = ' '.repeat(this.#offset.x)
+    };
+    const left = " ".repeat(this.#offset.x);
     this.#body = Array.from({ length: rows }, (_, row) => {
-      const line = picture[row - this.#offset.y]
-      return line === undefined ? ' '.repeat(width) : left + line
-    })
+      const line = picture[row - this.#offset.y];
+      return line === undefined ? " ".repeat(width) : left + line;
+    });
   }
 
   #toolbar(width: number): string {
-    const view = this.#view
-    const theme = this.#theme
-    this.#hits = []
+    const view = this.#view;
+    const theme = this.#theme;
+    this.#hits = [];
     if (!isPage(view.kind)) {
-      return pad(`${theme.fg('accent', '◆')} ${theme.bold(printable(view.title ?? KIND_NAMES[view.kind]))}`, width)
+      return pad(
+        `${theme.fg("accent", "◆")} ${theme.bold(printable(view.title ?? KIND_NAMES[view.kind]))}`,
+        width,
+      );
     }
-    const { back, forward, loading, zoom = 1, url } = view.page
+    const { back, forward, loading, zoom = 1, url } = view.page;
     const before: Button[] = [
-      { label: '‹ back', dim: back !== true, press: () => this.#history(-1) },
-      { label: 'forward ›', dim: forward !== true, press: () => this.#history(1) },
-      { label: loading ? '✕ stop' : '⟳ reload', press: () => this.#views.input(view, { op: loading ? 'stop' : 'reload' }) },
-    ]
+      { label: "‹ back", dim: back !== true, press: () => this.#history(-1) },
+      { label: "forward ›", dim: forward !== true, press: () => this.#history(1) },
+      {
+        label: loading ? "✕ stop" : "⟳ reload",
+        press: () => this.#views.input(view, { op: loading ? "stop" : "reload" }),
+      },
+    ];
     const after: Button[] = [
-      { label: '−', press: () => this.#zoom(-1) },
+      { label: "−", press: () => this.#zoom(-1) },
       { label: `${Math.round(zoom * 100)}%`, press: () => this.#zoom(0) },
-      { label: '+', press: () => this.#zoom(1) },
-      ...(url !== undefined && /^https?:/i.test(url) ? [{ label: '↗ browser', press: () => this.#openOutside(url) }] : []),
-      { label: '✕ close', press: this.#close },
-    ]
-    const size = (buttons: Button[]) => buttons.reduce((sum, { label }) => sum + visibleWidth(label) + 2, 0)
-    const start = this.#place(before, 0)
-    const room = Math.max(0, width - size(before) - size(after))
-    const shown = url === undefined || url.startsWith('about:') ? (view.title ?? '') : url
-    const address = room > 8 ? pad(theme.fg('muted', printable(shown)), room - 2) + '  ' : ' '.repeat(room)
-    return truncateToWidth(start + address + this.#place(after, size(before) + room), width, '')
+      { label: "+", press: () => this.#zoom(1) },
+      ...(url !== undefined && /^https?:/i.test(url)
+        ? [{ label: "↗ browser", press: () => this.#openOutside(url) }]
+        : []),
+      { label: "✕ close", press: this.#close },
+    ];
+    const size = (buttons: Button[]) =>
+      buttons.reduce((sum, { label }) => sum + visibleWidth(label) + 2, 0);
+    const start = this.#place(before, 0);
+    const room = Math.max(0, width - size(before) - size(after));
+    const shown = url === undefined || url.startsWith("about:") ? (view.title ?? "") : url;
+    const address =
+      room > 8 ? pad(theme.fg("muted", printable(shown)), room - 2) + "  " : " ".repeat(room);
+    return truncateToWidth(start + address + this.#place(after, size(before) + room), width, "");
   }
 
   #openOutside(url: string): void {
-    void this.#browse(url).then(message => {
-      this.#view.hover = message
-      this.#screen.redraw()
-    })
+    void this.#browse(url).then((message) => {
+      this.#view.hover = message;
+      this.#screen.redraw();
+    });
   }
 
   #place(buttons: Button[], from: number): string {
-    let line = ''
-    let at = from
+    let line = "";
+    let at = from;
     for (const { label, dim, press } of buttons) {
-      this.#hits.push({ from: at, to: at + visibleWidth(label), press })
-      line += `${dim ? this.#theme.fg('dim', label) : label}  `
-      at += visibleWidth(label) + 2
+      this.#hits.push({ from: at, to: at + visibleWidth(label), press });
+      line += `${dim ? this.#theme.fg("dim", label) : label}  `;
+      at += visibleWidth(label) + 2;
     }
-    return line
+    return line;
   }
 
   #footer(width: number): string {
-    const theme = this.#theme
-    this.#trackMenu()
-    const { dialog, menu, hover, failure, problem, natural, kind, status } = this.#view
+    const theme = this.#theme;
+    this.#trackMenu();
+    const { dialog, menu, hover, failure, problem, natural, kind, status } = this.#view;
     if (dialog !== undefined) {
       // The page chooses how long the message is, so it gets what the answer and the keys leave over.
-      const typed = [...printable(dialog.answer)].slice(-Math.max(1, Math.floor(width / 4))).join('')
-      const answer = dialog.kind === 'prompt' ? ` ${theme.bold(`${typed}▏`)}` : ''
-      const keys = dialog.kind === 'alert' ? 'Enter to continue' : 'Enter for OK · Esc to cancel'
-      const rest = `${answer}  ${theme.fg('dim', keys)}`
-      const message = truncateToWidth(printable(dialog.message), Math.max(0, width - visibleWidth(rest)), '…')
-      return pad(`${theme.fg('warning', message)}${rest}`, width)
+      const typed = [...printable(dialog.answer)]
+        .slice(-Math.max(1, Math.floor(width / 4)))
+        .join("");
+      const answer = dialog.kind === "prompt" ? ` ${theme.bold(`${typed}▏`)}` : "";
+      const keys = dialog.kind === "alert" ? "Enter to continue" : "Enter for OK · Esc to cancel";
+      const rest = `${answer}  ${theme.fg("dim", keys)}`;
+      const message = truncateToWidth(
+        printable(dialog.message),
+        Math.max(0, width - visibleWidth(rest)),
+        "…",
+      );
+      return pad(`${theme.fg("warning", message)}${rest}`, width);
     }
     if (menu !== undefined) {
-      const item = menu[this.#choice]
+      const item = menu[this.#choice];
       return pad(
-        `${theme.fg('accent', `‹ ${printable(item?.label ?? '')} ›`)}  ${theme.fg('dim', `${this.#choice + 1} of ${menu.length} · ↑↓ to choose · Enter to select · Esc to cancel`)}`,
+        `${theme.fg("accent", `‹ ${printable(item?.label ?? "")} ›`)}  ${theme.fg("dim", `${this.#choice + 1} of ${menu.length} · ↑↓ to choose · Enter to select · Esc to cancel`)}`,
         width,
-      )
+      );
     }
     if (failure !== undefined) {
-      return pad(theme.fg('error', `✗ ${printable(failure)}  Esc to return`), width)
+      return pad(theme.fg("error", `✗ ${printable(failure)}  Esc to return`), width);
     }
     if (hover !== undefined) {
-      return pad(printable(hover), width)
+      return pad(printable(hover), width);
     }
     if (problem !== undefined) {
-      const rest = ' · Esc to return'
-      const message = truncateToWidth(`✗ ${printable(problem)}`, Math.max(0, width - rest.length), '…')
-      return pad(`${theme.fg('error', message)}${theme.fg('dim', rest)}`, width)
+      const rest = " · Esc to return";
+      const message = truncateToWidth(
+        `✗ ${printable(problem)}`,
+        Math.max(0, width - rest.length),
+        "…",
+      );
+      return pad(`${theme.fg("error", message)}${theme.fg("dim", rest)}`, width);
     }
     const hint =
-      status === 'loading'
-        ? 'Loading… · Esc to return'
+      status === "loading"
+        ? "Loading… · Esc to return"
         : keepsOwnSize(kind)
-          ? `${natural === undefined ? '' : `${natural.width}×${natural.height} · `}Esc to return`
-          : kind === 'chart'
-            ? 'Hover, click, or drag the chart · Esc to return'
-            : 'Click, scroll, or type · Ctrl+R reloads · Alt+←/→ history · Ctrl+−/+ zoom · Esc to return'
-    return pad(theme.fg('dim', hint), width)
+          ? `${natural === undefined ? "" : `${natural.width}×${natural.height} · `}Esc to return`
+          : kind === "chart"
+            ? "Hover, click, or drag the chart · Esc to return"
+            : "Click, scroll, or type · Ctrl+R reloads · Alt+←/→ history · Ctrl+−/+ zoom · Esc to return";
+    return pad(theme.fg("dim", hint), width);
   }
 
   /** A menu opens on its current value. */
   #trackMenu(): void {
-    const { menu } = this.#view
+    const { menu } = this.#view;
     if (menu !== this.#menu) {
-      this.#menu = menu
-      this.#choice = Math.max(0, menu?.findIndex(item => item.selected) ?? 0)
+      this.#menu = menu;
+      this.#choice = Math.max(0, menu?.findIndex((item) => item.selected) ?? 0);
     }
   }
 
   #history(delta: number): void {
-    this.#views.input(this.#view, { op: 'history', delta })
+    this.#views.input(this.#view, { op: "history", delta });
   }
 
   #zoom(step: number): void {
-    const now = this.#view.page.zoom ?? 1
-    const at = ZOOMS.findIndex(level => level >= now - 0.001)
-    const last = ZOOMS.length - 1
-    const level = step === 0 ? 1 : ZOOMS[clamp((at < 0 ? last : at) + step, 0, last)]
-    this.#views.input(this.#view, { op: 'zoom', level })
+    const now = this.#view.page.zoom ?? 1;
+    const at = ZOOMS.findIndex((level) => level >= now - 0.001);
+    const last = ZOOMS.length - 1;
+    const level = step === 0 ? 1 : ZOOMS[clamp((at < 0 ? last : at) + step, 0, last)];
+    this.#views.input(this.#view, { op: "zoom", level });
   }
 
   handleInput(data: string): void {
     if (isKeyRelease(data)) {
-      return
+      return;
     }
     // pi delivers typed text one UTF-16 unit at a time, so half an emoji waits for the other half.
     if (/^[\ud800-\udbff]$/.test(data)) {
-      this.#half = data
-      return
+      this.#half = data;
+      return;
     }
     if (/^[\udc00-\udfff]$/.test(data)) {
-      data = this.#half + data
+      data = this.#half + data;
     }
-    this.#half = ''
-    const mouse = SGR_MOUSE.exec(data)
+    this.#half = "";
+    const mouse = SGR_MOUSE.exec(data);
     if (mouse !== null) {
-      this.#rawMouse(Number(mouse[1]), Number(mouse[2]) - 1, Number(mouse[3]) - 1, mouse[4] === 'm')
-      return
+      this.#rawMouse(
+        Number(mouse[1]),
+        Number(mouse[2]) - 1,
+        Number(mouse[3]) - 1,
+        mouse[4] === "m",
+      );
+      return;
     }
-    const pasted = PASTE.exec(data)?.[1]
-    const pressed = keyFrom(data)
-    const { dialog, menu } = this.#view
+    const pasted = PASTE.exec(data)?.[1];
+    const pressed = keyFrom(data);
+    const { dialog, menu } = this.#view;
     if (dialog !== undefined) {
-      this.#dialogKey(dialog, pressed, pasted)
+      this.#dialogKey(dialog, pressed, pasted);
     } else if (menu !== undefined) {
-      this.#menuKey(menu, pressed)
+      this.#menuKey(menu, pressed);
     } else if (pasted !== undefined) {
-      this.#views.input(this.#view, { op: 'text', text: pasted })
+      this.#views.input(this.#view, { op: "text", text: pasted });
     } else if (pressed !== undefined && !this.#shortcut(pressed)) {
       // Emoji, or several characters at once from an input method.
-      const typed = pressed.key.length > 1 && !/^[a-z0-9]+$/.test(pressed.key)
-      this.#views.input(this.#view, typed ? { op: 'text', text: pressed.key } : { op: 'key', ...pressed })
+      const typed = pressed.key.length > 1 && !/^[a-z0-9]+$/.test(pressed.key);
+      this.#views.input(
+        this.#view,
+        typed ? { op: "text", text: pressed.key } : { op: "key", ...pressed },
+      );
     }
-    this.#screen.redraw()
+    this.#screen.redraw();
   }
 
   #shortcut({ key, ctrl, alt }: Key): boolean {
-    if (key === 'escape' || (ctrl && key === 'c')) {
-      this.#close()
+    if (key === "escape" || (ctrl && key === "c")) {
+      this.#close();
     } else if (!isPage(this.#view.kind)) {
-      return false
-    } else if (alt && (key === 'left' || key === 'right')) {
-      this.#history(key === 'left' ? -1 : 1)
-    } else if (key === 'f5' || (ctrl && key === 'r')) {
-      this.#views.input(this.#view, { op: 'reload' })
-    } else if (ctrl && ['=', '+', '-', '0'].includes(key)) {
-      this.#zoom(key === '0' ? 0 : key === '-' ? -1 : 1)
+      return false;
+    } else if (alt && (key === "left" || key === "right")) {
+      this.#history(key === "left" ? -1 : 1);
+    } else if (key === "f5" || (ctrl && key === "r")) {
+      this.#views.input(this.#view, { op: "reload" });
+    } else if (ctrl && ["=", "+", "-", "0"].includes(key)) {
+      this.#zoom(key === "0" ? 0 : key === "-" ? -1 : 1);
     } else {
-      return false
+      return false;
     }
-    return true
+    return true;
   }
 
   #dialogKey(dialog: Dialog, pressed: Key | undefined, pasted: string | undefined): void {
-    const key = pressed?.key
-    if (key === 'return' || key === 'escape') {
-      this.#view.dialog = undefined
-      this.#views.input(this.#view, { op: 'dialog', accept: key === 'return', text: dialog.answer })
-    } else if (dialog.kind === 'prompt') {
-      if (key === 'backspace') {
-        dialog.answer = [...dialog.answer].slice(0, -1).join('')
+    const key = pressed?.key;
+    if (key === "return" || key === "escape") {
+      this.#view.dialog = undefined;
+      this.#views.input(this.#view, {
+        op: "dialog",
+        accept: key === "return",
+        text: dialog.answer,
+      });
+    } else if (dialog.kind === "prompt") {
+      if (key === "backspace") {
+        dialog.answer = [...dialog.answer].slice(0, -1).join("");
       } else if (pasted !== undefined) {
-        dialog.answer += printable(pasted)
+        dialog.answer += printable(pasted);
       } else if (pressed !== undefined && !pressed.ctrl && !pressed.alt) {
-        dialog.answer += key === 'space' ? ' ' : [...pressed.key].length === 1 ? pressed.key : ''
+        dialog.answer += key === "space" ? " " : [...pressed.key].length === 1 ? pressed.key : "";
       }
     }
   }
 
   #menuKey(menu: MenuItem[], pressed: Key | undefined): void {
-    this.#trackMenu()
-    const count = menu.length
-    const key = pressed?.key
-    if (key === 'return' || key === 'escape') {
-      const item = key === 'return' ? menu[this.#choice]?.id : undefined
-      this.#view.menu = undefined
-      this.#views.input(this.#view, { op: 'menu', item })
-    } else if (count > 0 && (key === 'down' || key === 'right' || key === 'tab')) {
-      this.#choice = (this.#choice + 1) % count
-    } else if (count > 0 && (key === 'up' || key === 'left')) {
-      this.#choice = (this.#choice + count - 1) % count
+    this.#trackMenu();
+    const count = menu.length;
+    const key = pressed?.key;
+    if (key === "return" || key === "escape") {
+      const item = key === "return" ? menu[this.#choice]?.id : undefined;
+      this.#view.menu = undefined;
+      this.#views.input(this.#view, { op: "menu", item });
+    } else if (count > 0 && (key === "down" || key === "right" || key === "tab")) {
+      this.#choice = (this.#choice + 1) % count;
+    } else if (count > 0 && (key === "up" || key === "left")) {
+      this.#choice = (this.#choice + count - 1) % count;
     }
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult {
-    if (event.type === 'click') {
-      return { handled: true, render: false }
+    if (event.type === "click") {
+      return { handled: true, render: false };
     }
-    if (event.type === 'press' && event.y === 0) {
-      this.#hits.find(({ from, to }) => event.x >= from && event.x < to)?.press()
-      return { handled: true }
+    if (event.type === "press" && event.y === 0) {
+      this.#hits.find(({ from, to }) => event.x >= from && event.x < to)?.press();
+      return { handled: true };
     }
-    if (event.type === 'wheel') {
-      this.#wheel(event, 0, event.wheelDelta ?? 0)
+    if (event.type === "wheel") {
+      this.#wheel(event, 0, event.wheelDelta ?? 0);
     } else {
-      this.#pointer(event)
+      this.#pointer(event);
     }
-    return { handled: true, capture: event.type === 'press' && this.#pressed, render: false }
+    return { handled: true, capture: event.type === "press" && this.#pressed, render: false };
   }
 
   /** Where the pointer is on the picture, in cells, and whether it's on it at all. */
   #aim({ x, y, shift, alt, ctrl }: Spot): { inside: boolean; at: Spot } {
-    const { cols, rows } = this.#view.cells.full ?? { cols: 0, rows: 0 }
-    const col = x - this.#offset.x
-    const row = y - 1 - this.#offset.y
+    const { cols, rows } = this.#view.cells.full ?? { cols: 0, rows: 0 };
+    const col = x - this.#offset.x;
+    const row = y - 1 - this.#offset.y;
     return {
       inside: col >= 0 && col < cols && row >= 0 && row < rows,
       // Aim at the middle of the cell; the terminal doesn't report anything finer.
       at: { x: col + 0.5, y: row + 0.5, shift, alt, ctrl },
-    }
+    };
   }
 
   #wheel(spot: Spot, dx: number, dy: number): void {
-    const { inside, at } = this.#aim(spot)
+    const { inside, at } = this.#aim(spot);
     if (inside) {
-      this.#views.input(this.#view, { op: 'wheel', ...at, dx, dy })
+      this.#views.input(this.#view, { op: "wheel", ...at, dx, dy });
     }
   }
 
   // The renderer moves positions outside the page to its edge, so a click on the status line would land there.
   // Only a drag that started on the page may leave it.
   #pointer(event: TuiMouseEvent): void {
-    const { inside, at } = this.#aim(event)
-    const kind = event.type === 'press' || event.type === 'release' ? event.type : 'move'
-    const button = event.button === 'none' ? 'left' : event.button
-    const dragging = this.#pressed
-    if (kind !== 'move') {
-      this.#pressed = kind === 'press' && inside
+    const { inside, at } = this.#aim(event);
+    const kind = event.type === "press" || event.type === "release" ? event.type : "move";
+    const button = event.button === "none" ? "left" : event.button;
+    const dragging = this.#pressed;
+    if (kind !== "move") {
+      this.#pressed = kind === "press" && inside;
     }
-    if (kind === 'release' ? dragging : inside || (kind === 'move' && dragging)) {
-      this.#views.input(this.#view, { op: 'pointer', kind, button, ...at })
+    if (kind === "release" ? dragging : inside || (kind === "move" && dragging)) {
+      this.#views.input(this.#view, { op: "pointer", kind, button, ...at });
     }
     if (this.#inside && !inside && !this.#pressed) {
-      this.#views.input(this.#view, { op: 'pointer', kind: 'leave', ...at })
+      this.#views.input(this.#view, { op: "pointer", kind: "leave", ...at });
     }
-    this.#inside = inside || this.#pressed
+    this.#inside = inside || this.#pressed;
   }
 
   #rawMouse(code: number, x: number, y: number, released: boolean): void {
     if ((code & 128) !== 0) {
       // Extra buttons such as back and forward; the low bits would make them a left or middle click.
-      return
+      return;
     }
-    const spot = { x, y, shift: (code & 4) !== 0, alt: (code & 8) !== 0, ctrl: (code & 16) !== 0 }
+    const spot = { x, y, shift: (code & 4) !== 0, alt: (code & 8) !== 0, ctrl: (code & 16) !== 0 };
     if ((code & 64) !== 0) {
-      const delta = (code & 1) === 0 ? -3 : 3
-      const sideways = (code & 2) !== 0
-      this.#wheel(spot, sideways ? delta : 0, sideways ? 0 : delta)
-      return
+      const delta = (code & 1) === 0 ? -3 : 3;
+      const sideways = (code & 2) !== 0;
+      this.#wheel(spot, sideways ? delta : 0, sideways ? 0 : delta);
+      return;
     }
     this.handleMouse({
       ...spot,
-      type: (code & 32) !== 0 ? 'move' : released ? 'release' : 'press',
-      button: (['left', 'middle', 'right', 'none'] as const)[code & 3] ?? 'none',
+      type: (code & 32) !== 0 ? "move" : released ? "release" : "press",
+      button: (["left", "middle", "right", "none"] as const)[code & 3] ?? "none",
       screenX: x,
       screenY: y,
       width: this.#screen.cols,
       height: this.#screen.rows,
-    })
+    });
   }
 }
 
 /** Turns terminal input into a key the renderer understands. */
 export function keyFrom(data: string): Key | undefined {
-  const typed = decodePrintableKey(data) ?? (/^[^\x00-\x20\x7f]+$/.test(data) ? data : undefined)
-  if (typed !== undefined && typed !== ' ') {
-    return { key: typed, ctrl: false, shift: false, alt: false }
+  const typed = decodePrintableKey(data) ?? (/^[^\x00-\x20\x7f]+$/.test(data) ? data : undefined);
+  if (typed !== undefined && typed !== " ") {
+    return { key: typed, ctrl: false, shift: false, alt: false };
   }
-  let name = parseKey(data)
+  let name = parseKey(data);
   if (name === undefined) {
-    return undefined
+    return undefined;
   }
-  const held = { ctrl: false, shift: false, alt: false }
+  const held = { ctrl: false, shift: false, alt: false };
   for (
     let match = /^(ctrl|shift|alt|super)\+(?=.)/.exec(name);
     match !== null;
     match = /^(ctrl|shift|alt|super)\+(?=.)/.exec(name)
   ) {
-    if (match[1] !== 'super') {
-      held[match[1] as keyof typeof held] = true
+    if (match[1] !== "super") {
+      held[match[1] as keyof typeof held] = true;
     }
-    name = name.slice(match[0].length)
+    name = name.slice(match[0].length);
   }
-  const key = name.toLowerCase()
-  if (key === 'clear') {
+  const key = name.toLowerCase();
+  if (key === "clear") {
     // Keypad 5 without NumLock. The renderer doesn't know it and would type the word.
-    return undefined
+    return undefined;
   }
-  return { key: key === 'enter' ? 'return' : key, ...held }
+  return { key: key === "enter" ? "return" : key, ...held };
 }
 
 function pad(text: string, width: number): string {
-  return truncateToWidth(text, width, '…', true)
+  return truncateToWidth(text, width, "…", true);
 }

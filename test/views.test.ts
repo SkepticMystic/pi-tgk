@@ -1,267 +1,329 @@
-import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, test } from 'vite-plus/test'
-import type { TUI } from '@earendil-works/pi-tui'
-import { Card } from '../src/card.ts'
-import { Screen } from '../src/screen.ts'
-import { wantedFrom } from '../src/specs.ts'
-import { attachLooks, type Host, show, update } from '../src/tools.ts'
-import { Views } from '../src/views.ts'
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "vite-plus/test";
+import type { TUI } from "@earendil-works/pi-tui";
+import { Card } from "../src/card.ts";
+import { Screen } from "../src/screen.ts";
+import { wantedFrom } from "../src/specs.ts";
+import { attachLooks, type Host, show, update } from "../src/tools.ts";
+import { Views } from "../src/views.ts";
 
-const FAKE = join(import.meta.dirname, 'fixtures', 'fake-tg.mjs')
-const cleanups: Array<() => Promise<void>> = []
+const FAKE = join(import.meta.dirname, "fixtures", "fake-tg.mjs");
+const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup()
-  delete process.env.FAKE_TG
-  delete process.env.FAKE_TG_LOG
-})
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+  delete process.env.FAKE_TG;
+  delete process.env.FAKE_TG_LOG;
+});
 
 function setup({ draws = true, liveViews = 6 } = {}) {
-  const cacheDirectory = mkdtempSync(join(tmpdir(), 'pi-tgk-'))
-  const log = join(cacheDirectory, 'requests')
-  process.env.FAKE_TG_LOG = log
-  const written: string[] = []
+  const cacheDirectory = mkdtempSync(join(tmpdir(), "pi-tgk-"));
+  const log = join(cacheDirectory, "requests");
+  process.env.FAKE_TG_LOG = log;
+  const written: string[] = [];
   const tui = {
-    mode: 'fullscreen',
+    mode: "fullscreen",
     terminal: { rows: 40, columns: 100, write: (data: string) => written.push(data) },
     requestRender() {},
-  }
-  const screen = new Screen()
-  screen.graphics = { mode: draws ? 'png' : 'none', tmux: false, terminal: 'test', reason: '' }
-  screen.attach(tui as unknown as TUI)
+  };
+  const screen = new Screen();
+  screen.graphics = { mode: draws ? "png" : "none", tmux: false, terminal: "test", reason: "" };
+  screen.attach(tui as unknown as TUI);
   const views = new Views({
     screen,
     cacheDirectory,
     liveViews,
     idleMinutes: 10,
     locate: async () => FAKE,
-    theme: () => ({ scheme: 'dark', background: null, motion: true }),
+    theme: () => ({ scheme: "dark", background: null, motion: true }),
     copy: () => {},
-  })
+  });
   cleanups.push(async () => {
-    await views.stop()
-    rmSync(cacheDirectory, { recursive: true, force: true })
-  })
+    await views.stop();
+    rmSync(cacheDirectory, { recursive: true, force: true });
+  });
   const host: Host = {
     views,
     cacheDirectory,
-    confirm: 'never',
+    confirm: "never",
     approved: false,
     canDraw: () => screen.canDraw,
     progress: new Set(),
-  }
+  };
   const requests = () =>
     !existsSync(log)
       ? []
-      : readFileSync(log, 'utf8')
+      : readFileSync(log, "utf8")
           .trim()
-          .split('\n')
-          .map(line => JSON.parse(line))
-  return { views, screen, tui, written, host, requests }
+          .split("\n")
+          .map((line) => JSON.parse(line));
+  return { views, screen, tui, written, host, requests };
 }
 
-const tuiContext = { cwd: '/w', mode: 'tui', hasUI: true } as never
-const printContext = { cwd: '/w', mode: 'print', hasUI: false } as never
+const tuiContext = { cwd: "/w", mode: "tui", hasUI: true } as never;
+const printContext = { cwd: "/w", mode: "print", hasUI: false } as never;
 const until = async (done: () => boolean) => {
   for (let tries = 0; !done(); tries += 1) {
-    assert.ok(tries < 200, 'timed out')
-    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok(tries < 200, "timed out");
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
-}
+};
 
-test('showing a chart draws it and acknowledges the frame', async () => {
-  const { views, written, host, requests } = setup()
-  const result = await show(host, { chart: { series: [] } }, undefined, undefined, tuiContext)
-  const view = views.get(result.details.view!)!
-  assert.match((result.content[0] as { text: string }).text, /Shown inline/)
-  assert.equal(view.status, 'live')
-  assert.ok(written[0]!.includes(`i=${view.images.inline}`))
-  await until(() => requests().some(request => request.op === 'ack'))
+test("showing a chart draws it and acknowledges the frame", async () => {
+  const { views, written, host, requests } = setup();
+  const result = await show(host, { chart: { series: [] } }, undefined, undefined, tuiContext);
+  const view = views.get(result.details.view!)!;
+  assert.match((result.content[0] as { text: string }).text, /Shown inline/);
+  assert.equal(view.status, "live");
+  assert.ok(written[0]!.includes(`i=${view.images.inline}`));
+  await until(() => requests().some((request) => request.op === "ack"));
   assert.deepEqual(
-    requests().find(request => request.op === 'ack'),
-    { op: 'ack', view: view.id, frame: 1, shown: true, credit: true },
-  )
-})
+    requests().find((request) => request.op === "ack"),
+    { op: "ack", view: view.id, frame: 1, shown: true, credit: true },
+  );
+});
 
-test('look goes to the model without becoming part of the drawn result', async () => {
-  const { host } = setup()
-  const { content, details } = await show(host, { chart: {}, look: true }, undefined, undefined, tuiContext)
+test("look goes to the model without becoming part of the drawn result", async () => {
+  const { host } = setup();
+  const { content, details } = await show(
+    host,
+    { chart: {}, look: true },
+    undefined,
+    undefined,
+    tuiContext,
+  );
   assert.deepEqual(
-    content.map(block => block.type),
-    ['text'],
-  )
-  const messages = [{ role: 'toolResult', toolName: 'tgk_show', content, details }]
-  assert.equal(await attachLooks(messages), true)
+    content.map((block) => block.type),
+    ["text"],
+  );
+  const messages = [{ role: "toolResult", toolName: "tgk_show", content, details }];
+  assert.equal(await attachLooks(messages), true);
   assert.deepEqual(
-    (messages[0]!.content as Array<{ type: string }>).map(block => block.type),
-    ['text', 'image'],
-  )
-  assert.equal(content.length, 1)
-})
+    (messages[0]!.content as Array<{ type: string }>).map((block) => block.type),
+    ["text", "image"],
+  );
+  assert.equal(content.length, 1);
+});
 
-test('without a terminal, look returns the picture directly', async () => {
-  const { host } = setup({ draws: false })
-  const { content } = await show(host, { chart: {}, look: true }, undefined, undefined, printContext)
+test("without a terminal, look returns the picture directly", async () => {
+  const { host } = setup({ draws: false });
+  const { content } = await show(
+    host,
+    { chart: {}, look: true },
+    undefined,
+    undefined,
+    printContext,
+  );
   assert.deepEqual(
-    content.map(block => block.type),
-    ['text', 'image'],
-  )
-  assert.match((content[0] as { text: string }).text, /Saved as .*\.png/)
-})
+    content.map((block) => block.type),
+    ["text", "image"],
+  );
+  assert.match((content[0] as { text: string }).text, /Saved as .*\.png/);
+});
 
-test('failures and page errors reach the model', async () => {
-  const { host, views } = setup()
+test("failures and page errors reach the model", async () => {
+  const { host, views } = setup();
   await assert.rejects(
-    show(host, { image: 'missing.png' }, undefined, undefined, tuiContext),
+    show(host, { image: "missing.png" }, undefined, undefined, tuiContext),
     /Couldn't show the Image: No such file/,
-  )
+  );
   // It has no card, so /tgk open and the shortcut must not offer it.
-  assert.deepEqual(views.list(), [])
-  const { content } = await show(host, { html: '<script>throw 1</script>' }, undefined, undefined, tuiContext)
-  assert.match((content[0] as { text: string }).text, /Errors reported while rendering:\n- boom/)
-})
+  assert.deepEqual(views.list(), []);
+  const { content } = await show(
+    host,
+    { html: "<script>throw 1</script>" },
+    undefined,
+    undefined,
+    tuiContext,
+  );
+  assert.match((content[0] as { text: string }).text, /Errors reported while rendering:\n- boom/);
+});
 
-test('the latest error is kept until the page loads again', async () => {
-  const { views, host } = setup()
-  const result = await show(host, { html: '<script>throw 1</script>' }, undefined, undefined, tuiContext)
-  const view = views.get(result.details.view!)!
-  assert.match(view.problem!, /boom/)
-  await update(host, { view: view.id, reload: true }, undefined, tuiContext)
-  assert.equal(view.problem, undefined)
-})
+test("the latest error is kept until the page loads again", async () => {
+  const { views, host } = setup();
+  const result = await show(
+    host,
+    { html: "<script>throw 1</script>" },
+    undefined,
+    undefined,
+    tuiContext,
+  );
+  const view = views.get(result.details.view!)!;
+  assert.match(view.problem!, /boom/);
+  await update(host, { view: view.id, reload: true }, undefined, tuiContext);
+  assert.equal(view.problem, undefined);
+});
 
-test('updates check the kind of view', async () => {
-  const { host, requests } = setup()
-  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
-  const view = details.view!
-  await assert.rejects(update(host, { view: 'nope', reload: true }, undefined, tuiContext), /no view "nope"/)
-  await assert.rejects(update(host, { view }, undefined, tuiContext), /Nothing to update/)
-  await assert.rejects(update(host, { view, reload: true }, undefined, tuiContext), /only work on pages/)
-  await update(host, { view, append: { seriesIndex: 0, data: [1] } }, undefined, tuiContext)
-  assert.deepEqual(requests().find(request => request.op === 'update').update, { appendData: { seriesIndex: 0, data: [1] } })
-})
+test("updates check the kind of view", async () => {
+  const { host, requests } = setup();
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  const view = details.view!;
+  await assert.rejects(
+    update(host, { view: "nope", reload: true }, undefined, tuiContext),
+    /no view "nope"/,
+  );
+  await assert.rejects(update(host, { view }, undefined, tuiContext), /Nothing to update/);
+  await assert.rejects(
+    update(host, { view, reload: true }, undefined, tuiContext),
+    /only work on pages/,
+  );
+  await update(host, { view, append: { seriesIndex: 0, data: [1] } }, undefined, tuiContext);
+  assert.deepEqual(requests().find((request) => request.op === "update").update, {
+    appendData: { seriesIndex: 0, data: [1] },
+  });
+});
 
-test('the oldest views freeze past the limit, and images do not count', async () => {
-  const { views, host } = setup({ liveViews: 2 })
-  const ids: string[] = []
-  for (const input of [{ image: 'a.png' }, { chart: {} }, { chart: {} }, { chart: {} }]) {
-    ids.push((await show(host, input, undefined, undefined, tuiContext)).details.view!)
-    await new Promise(resolve => setTimeout(resolve, 5))
+test("the oldest views freeze past the limit, and images do not count", async () => {
+  const { views, host } = setup({ liveViews: 2 });
+  const ids: string[] = [];
+  for (const input of [{ image: "a.png" }, { chart: {} }, { chart: {} }, { chart: {} }]) {
+    ids.push((await show(host, input, undefined, undefined, tuiContext)).details.view!);
+    await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.deepEqual(
-    ids.map(id => views.get(id)!.open),
+    ids.map((id) => views.get(id)!.open),
     [true, false, true, true],
-  )
-})
+  );
+});
 
-test('full screen uses its own image and leaves the inline one alone', async () => {
-  const { views, written, host } = setup()
-  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
-  const view = views.get(details.view!)!
-  const inline = view.cells.inline
-  written.length = 0
-  await views.openFull(view, { cols: 100, rows: 38 })
-  await until(() => written.some(data => data.includes(`i=${view.images.full}`)))
-  assert.deepEqual(view.cells, { inline, full: { cols: 100, rows: 38 } })
-  views.closeFull(view)
-  assert.ok(written.at(-1)!.includes(`a=d,d=I,i=${view.images.full}`))
-  await until(() => written.at(-1)!.includes(`i=${view.images.inline}`))
-})
+test("full screen uses its own image and leaves the inline one alone", async () => {
+  const { views, written, host } = setup();
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  const view = views.get(details.view!)!;
+  const inline = view.cells.inline;
+  written.length = 0;
+  await views.openFull(view, { cols: 100, rows: 38 });
+  await until(() => written.some((data) => data.includes(`i=${view.images.full}`)));
+  assert.deepEqual(view.cells, { inline, full: { cols: 100, rows: 38 } });
+  views.closeFull(view);
+  assert.ok(written.at(-1)!.includes(`a=d,d=I,i=${view.images.full}`));
+  await until(() => written.at(-1)!.includes(`i=${view.images.inline}`));
+});
 
-test('a restored view draws its saved picture, again after a mode switch, and runs only when asked', async () => {
-  const { views, tui, written, host } = setup()
-  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
-  await views.stop()
-  const screen = new Screen()
-  screen.graphics = { mode: 'png', tmux: false, terminal: '', reason: '' }
-  screen.attach(tui as unknown as TUI)
+test("a restored view draws its saved picture, again after a mode switch, and runs only when asked", async () => {
+  const { views, tui, written, host } = setup();
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  await views.stop();
+  const screen = new Screen();
+  screen.graphics = { mode: "png", tmux: false, terminal: "", reason: "" };
+  screen.attach(tui as unknown as TUI);
   const later = new Views({
     screen,
     cacheDirectory: host.cacheDirectory,
     liveViews: 6,
     idleMinutes: 10,
-    locate: async () => assert.fail('started the renderer'),
+    locate: async () => assert.fail("started the renderer"),
     theme: () => ({ scheme: null, background: null, motion: true }),
     copy: () => {},
-  })
-  const view = later.restore(details.view!, wantedFrom({ chart: {} }, '/w'), details.cells)
-  written.length = 0
-  later.ensureDrawn(view)
-  later.ensureDrawn(view)
-  await until(() => written.length === 1)
-  tui.mode = 'regular'
-  later.ensureDrawn(view)
-  await until(() => written.length === 2)
-  assert.equal(view.status, 'asleep')
-})
+  });
+  const view = later.restore(details.view!, wantedFrom({ chart: {} }, "/w"), details.cells);
+  written.length = 0;
+  later.ensureDrawn(view);
+  later.ensureDrawn(view);
+  await until(() => written.length === 1);
+  tui.mode = "regular";
+  later.ensureDrawn(view);
+  await until(() => written.length === 2);
+  assert.equal(view.status, "asleep");
+});
 
-test('renderer problems are explained, and it recovers', async () => {
-  const { host, views } = setup()
-  process.env.FAKE_TG = 'broken'
-  await assert.rejects(show(host, { chart: {} }, undefined, undefined, tuiContext), /exited with code 1: Error: no GPU today/)
-  process.env.FAKE_TG = 'old'
-  await assert.rejects(show(host, { chart: {} }, undefined, undefined, tuiContext), /protocol 1\.1, but pi-tgk needs 1\.3/)
-  delete process.env.FAKE_TG
-  await assert.rejects(show(host, { url: 'crash' }, undefined, undefined, tuiContext), /exited with code 3/)
-  await show(host, { chart: {} }, undefined, undefined, tuiContext)
-  assert.equal(views.renderer.running, true)
-})
+test("renderer problems are explained, and it recovers", async () => {
+  const { host, views } = setup();
+  process.env.FAKE_TG = "broken";
+  await assert.rejects(
+    show(host, { chart: {} }, undefined, undefined, tuiContext),
+    /exited with code 1: Error: no GPU today/,
+  );
+  process.env.FAKE_TG = "old";
+  await assert.rejects(
+    show(host, { chart: {} }, undefined, undefined, tuiContext),
+    /protocol 1\.1, but pi-tgk needs 1\.3/,
+  );
+  delete process.env.FAKE_TG;
+  await assert.rejects(
+    show(host, { url: "crash" }, undefined, undefined, tuiContext),
+    /exited with code 3/,
+  );
+  await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  assert.equal(views.renderer.running, true);
+});
 
-test('confirm asks, remembers, and refuses when nobody can answer', async () => {
-  const { host } = setup()
-  host.confirm = 'remote'
-  await assert.rejects(show(host, { url: 'https://example.com' }, undefined, undefined, printContext), /approval/)
-  await show(host, { url: 'http://localhost:3000' }, undefined, undefined, printContext)
-  const answers = ["Don't show", 'Show, and stop asking this session']
+test("confirm asks, remembers, and refuses when nobody can answer", async () => {
+  const { host } = setup();
+  host.confirm = "remote";
+  await assert.rejects(
+    show(host, { url: "https://example.com" }, undefined, undefined, printContext),
+    /approval/,
+  );
+  await show(host, { url: "http://localhost:3000" }, undefined, undefined, printContext);
+  const answers = ["Don't show", "Show, and stop asking this session"];
   const asking = {
-    cwd: '/w',
-    mode: 'tui',
+    cwd: "/w",
+    mode: "tui",
     hasUI: true,
-    ui: { select: async () => answers.shift() ?? assert.fail('asked again') },
-  } as never
-  await assert.rejects(show(host, { url: 'https://example.com' }, undefined, undefined, asking), /chose not to/)
-  await show(host, { url: 'https://example.com' }, undefined, undefined, asking)
-  await show(host, { url: 'https://example.com' }, undefined, undefined, asking)
-})
+    ui: { select: async () => answers.shift() ?? assert.fail("asked again") },
+  } as never;
+  await assert.rejects(
+    show(host, { url: "https://example.com" }, undefined, undefined, asking),
+    /chose not to/,
+  );
+  await show(host, { url: "https://example.com" }, undefined, undefined, asking);
+  await show(host, { url: "https://example.com" }, undefined, undefined, asking);
+});
 
-test('a frame that no longer fits is refused, then asked for again', async () => {
-  const { views, written, host, requests } = setup()
-  const { details } = await show(host, { chart: { fake: 'wrong-frame' } }, undefined, undefined, tuiContext)
-  await until(() => written.length === 1)
+test("a frame that no longer fits is refused, then asked for again", async () => {
+  const { views, written, host, requests } = setup();
+  const { details } = await show(
+    host,
+    { chart: { fake: "wrong-frame" } },
+    undefined,
+    undefined,
+    tuiContext,
+  );
+  await until(() => written.length === 1);
   const acks = requests()
-    .filter(request => request.op === 'ack')
-    .map(({ shown, credit }) => ({ shown, credit }))
-  assert.deepEqual(acks[0], { shown: false, credit: false })
-  const { cols, rows } = views.get(details.view!)!.cells.inline!
-  assert.ok(written[0]!.includes(`c=${cols},r=${rows},`))
-})
+    .filter((request) => request.op === "ack")
+    .map(({ shown, credit }) => ({ shown, credit }));
+  assert.deepEqual(acks[0], { shown: false, credit: false });
+  const { cols, rows } = views.get(details.view!)!.cells.inline!;
+  assert.ok(written[0]!.includes(`c=${cols},r=${rows},`));
+});
 
-test('a layout for a size nobody asked for is ignored', async () => {
-  const { views, host } = setup()
-  const { details } = await show(host, { chart: { fake: 'late-layout' } }, undefined, undefined, tuiContext)
-  assert.equal(details.cells!.cols, 98)
-  assert.deepEqual(views.get(details.view!)!.cells.inline, details.cells)
-})
+test("a layout for a size nobody asked for is ignored", async () => {
+  const { views, host } = setup();
+  const { details } = await show(
+    host,
+    { chart: { fake: "late-layout" } },
+    undefined,
+    undefined,
+    tuiContext,
+  );
+  assert.equal(details.cells!.cols, 98);
+  assert.deepEqual(views.get(details.view!)!.cells.inline, details.cells);
+});
 
-test('a failed view gives its browser back', async () => {
-  const { host, requests } = setup()
-  await assert.rejects(show(host, { chart: { fake: 'fatal' } }, undefined, undefined, tuiContext), /Couldn't show the Chart/)
-  await until(() => requests().some(request => request.op === 'freeze'))
-})
+test("a failed view gives its browser back", async () => {
+  const { host, requests } = setup();
+  await assert.rejects(
+    show(host, { chart: { fake: "fatal" } }, undefined, undefined, tuiContext),
+    /Couldn't show the Chart/,
+  );
+  await until(() => requests().some((request) => request.op === "freeze"));
+});
 
-test('aborting stops the wait, both while drawing and while starting', async () => {
-  const { host, requests, views } = setup()
-  await views.renderer.start()
-  const drawing = new AbortController()
-  const started = Date.now()
-  const showing = show(host, { chart: { fake: 'slow' } }, drawing.signal, undefined, tuiContext)
-  await until(() => requests().some(request => request.op === 'open'))
-  drawing.abort()
-  const { content } = await showing
-  assert.match((content[0] as { text: string }).text, /still loading/)
+test("aborting stops the wait, both while drawing and while starting", async () => {
+  const { host, requests, views } = setup();
+  await views.renderer.start();
+  const drawing = new AbortController();
+  const started = Date.now();
+  const showing = show(host, { chart: { fake: "slow" } }, drawing.signal, undefined, tuiContext);
+  await until(() => requests().some((request) => request.op === "open"));
+  drawing.abort();
+  const { content } = await showing;
+  assert.match((content[0] as { text: string }).text, /still loading/);
   const stuck = new Views({
     screen: new Screen(),
     cacheDirectory: host.cacheDirectory,
@@ -270,213 +332,260 @@ test('aborting stops the wait, both while drawing and while starting', async () 
     locate: () => new Promise(() => {}),
     theme: () => ({ scheme: null, background: null, motion: true }),
     copy: () => {},
-  })
-  const starting = new AbortController()
-  setTimeout(() => starting.abort(), 50)
-  await assert.rejects(show({ ...host, views: stuck }, { chart: {} }, starting.signal, undefined, tuiContext), /Cancelled/)
-  assert.ok(Date.now() - started < 6000)
-})
+  });
+  const starting = new AbortController();
+  setTimeout(() => starting.abort(), 50);
+  await assert.rejects(
+    show({ ...host, views: stuck }, { chart: {} }, starting.signal, undefined, tuiContext),
+    /Cancelled/,
+  );
+  assert.ok(Date.now() - started < 6000);
+});
 
-test('parallel calls all finish before any view is frozen', async () => {
-  const { views, host } = setup({ liveViews: 2 })
+test("parallel calls all finish before any view is frozen", async () => {
+  const { views, host } = setup({ liveViews: 2 });
   const results = await Promise.all(
     [1, 2, 3, 4].map(() => show(host, { chart: {}, look: true }, undefined, undefined, tuiContext)),
-  )
-  assert.ok(results.every(({ details }) => details.look !== undefined && details.cells !== undefined))
-  assert.equal(views.list().filter(view => view.open).length, 2)
-})
+  );
+  assert.ok(
+    results.every(({ details }) => details.look !== undefined && details.cells !== undefined),
+  );
+  assert.equal(views.list().filter((view) => view.open).length, 2);
+});
 
-test('a new renderer process is told about earlier updates', async () => {
-  const { views, host, requests } = setup()
-  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
-  await update(host, { view: details.view!, option: { title: {} } }, undefined, tuiContext)
-  await views.stop()
-  await views.run(views.get(details.view!)!)
-  await until(() => requests().filter(request => request.op === 'update').length === 2)
+test("a new renderer process is told about earlier updates", async () => {
+  const { views, host, requests } = setup();
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  await update(host, { view: details.view!, option: { title: {} } }, undefined, tuiContext);
+  await views.stop();
+  await views.run(views.get(details.view!)!);
+  await until(() => requests().filter((request) => request.op === "update").length === 2);
   assert.deepEqual(
     requests()
-      .map(request => request.op)
-      .filter(op => op === 'open' || op === 'update'),
-    ['open', 'update', 'open', 'update'],
-  )
-})
+      .map((request) => request.op)
+      .filter((op) => op === "open" || op === "update"),
+    ["open", "update", "open", "update"],
+  );
+});
 
-test('an update that failed is not applied again by a retry', async () => {
-  const { host, requests } = setup()
+test("an update that failed is not applied again by a retry", async () => {
+  const { host, requests } = setup();
   const attempt = async (fake: string, error: RegExp) => {
-    const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
-    const change = (option: object) => update(host, { view: details.view!, option }, undefined, tuiContext)
-    await change({ n: 1 })
-    await assert.rejects(change({ n: 2, fake }), error)
-    await change({ n: 3 })
+    const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+    const change = (option: object) =>
+      update(host, { view: details.view!, option }, undefined, tuiContext);
+    await change({ n: 1 });
+    await assert.rejects(change({ n: 2, fake }), error);
+    await change({ n: 3 });
     const sent = () =>
       requests()
-        .filter(({ view, op }) => view === details.view && ['open', 'close', 'update'].includes(op))
-        .map(({ op, update }) => update?.n ?? op)
-    await until(() => sent().at(-1) === 3)
-    return sent()
-  }
-  assert.deepEqual(await attempt('crash', /exited with code 3/), ['open', 1, 2, 'open', 1, 3])
+        .filter(({ view, op }) => view === details.view && ["open", "close", "update"].includes(op))
+        .map(({ op, update }) => update?.n ?? op);
+    await until(() => sent().at(-1) === 3);
+    return sent();
+  };
+  assert.deepEqual(await attempt("crash", /exited with code 3/), ["open", 1, 2, "open", 1, 3]);
   // The renderer survives this one, along with its own record of the changes.
-  assert.deepEqual(await attempt('fatal', /bad update/), ['open', 1, 2, 'close', 'open', 1, 3])
-})
+  assert.deepEqual(await attempt("fatal", /bad update/), ["open", 1, 2, "close", "open", 1, 3]);
+});
 
-test('an HTML view sent to a page stays there when it runs again', async () => {
-  const { views, host, requests } = setup()
-  const { details } = await show(host, { html: '<p>old</p>', zoom: 2 }, undefined, undefined, tuiContext)
-  await update(host, { view: details.view!, url: 'localhost:3000' }, undefined, tuiContext)
-  const view = views.get(details.view!)!
-  views.freeze(view)
-  await views.run(view)
-  await until(() => requests().filter(({ op }) => op === 'open').length === 2)
-  assert.deepEqual(requests().findLast(({ op }) => op === 'open').spec, { url: 'localhost:3000', zoom: 2 })
-})
+test("an HTML view sent to a page stays there when it runs again", async () => {
+  const { views, host, requests } = setup();
+  const { details } = await show(
+    host,
+    { html: "<p>old</p>", zoom: 2 },
+    undefined,
+    undefined,
+    tuiContext,
+  );
+  await update(host, { view: details.view!, url: "localhost:3000" }, undefined, tuiContext);
+  const view = views.get(details.view!)!;
+  views.freeze(view);
+  await views.run(view);
+  await until(() => requests().filter(({ op }) => op === "open").length === 2);
+  assert.deepEqual(requests().findLast(({ op }) => op === "open").spec, {
+    url: "localhost:3000",
+    zoom: 2,
+  });
+});
 
-test('cancelling skips the picture and any change not yet made', async () => {
-  const { host, requests } = setup()
-  const cancel = new AbortController()
-  const showing = show(host, { chart: { fake: 'slow' }, look: true }, cancel.signal, undefined, tuiContext)
-  await until(() => requests().some(({ op }) => op === 'open'))
-  cancel.abort()
-  const { details } = await showing
-  const again = new AbortController()
-  const updating = update(host, { view: details.view!, option: {} }, again.signal, tuiContext)
-  setTimeout(() => again.abort(), 20)
-  await assert.rejects(updating, /Cancelled/)
-  assert.ok(!requests().some(({ op }) => op === 'snapshot' || op === 'update'))
-})
+test("cancelling skips the picture and any change not yet made", async () => {
+  const { host, requests } = setup();
+  const cancel = new AbortController();
+  const showing = show(
+    host,
+    { chart: { fake: "slow" }, look: true },
+    cancel.signal,
+    undefined,
+    tuiContext,
+  );
+  await until(() => requests().some(({ op }) => op === "open"));
+  cancel.abort();
+  const { details } = await showing;
+  const again = new AbortController();
+  const updating = update(host, { view: details.view!, option: {} }, again.signal, tuiContext);
+  setTimeout(() => again.abort(), 20);
+  await assert.rejects(updating, /Cancelled/);
+  assert.ok(!requests().some(({ op }) => op === "snapshot" || op === "update"));
+});
 
-test('one parallel answer does not undo another', async () => {
-  const { host } = setup()
-  host.confirm = 'always'
-  const answers = ['Show, and stop asking this session', 'Show']
-  const asking = { cwd: '/w', mode: 'tui', hasUI: true, ui: { select: async () => answers.shift() } } as never
-  await Promise.all([1, 2].map(() => show(host, { chart: {} }, undefined, undefined, asking)))
-  assert.equal(host.approved, true)
-})
+test("one parallel answer does not undo another", async () => {
+  const { host } = setup();
+  host.confirm = "always";
+  const answers = ["Show, and stop asking this session", "Show"];
+  const asking = {
+    cwd: "/w",
+    mode: "tui",
+    hasUI: true,
+    ui: { select: async () => answers.shift() },
+  } as never;
+  await Promise.all([1, 2].map(() => show(host, { chart: {} }, undefined, undefined, asking)));
+  assert.equal(host.approved, true);
+});
 
-test('a view that runs again after a crash no longer reports it', async () => {
-  const { views, host } = setup()
-  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
-  await assert.rejects(show(host, { url: 'crash' }, undefined, undefined, tuiContext), /exited/)
-  const view = views.get(details.view!)!
-  assert.match(view.hover!, /exited with code 3/)
-  await views.openFull(view, { cols: 100, rows: 38 })
-  assert.equal(view.hover, undefined)
-})
+test("a view that runs again after a crash no longer reports it", async () => {
+  const { views, host } = setup();
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  await assert.rejects(show(host, { url: "crash" }, undefined, undefined, tuiContext), /exited/);
+  const view = views.get(details.view!)!;
+  assert.match(view.hover!, /exited with code 3/);
+  await views.openFull(view, { cols: 100, rows: 38 });
+  assert.equal(view.hover, undefined);
+});
 
-test('resizing does not count as using a view, and leaves full screen alone', async () => {
-  const { views, host, requests } = setup()
-  const ids: string[] = []
+test("resizing does not count as using a view, and leaves full screen alone", async () => {
+  const { views, host, requests } = setup();
+  const ids: string[] = [];
   for (let count = 0; count < 2; count += 1) {
-    ids.push((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)
+    ids.push((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!);
   }
-  const [first, second] = ids.map(id => views.get(id)!)
-  await new Promise(resolve => setTimeout(resolve, 5))
-  await update(host, { view: first!.id, option: {} }, undefined, tuiContext)
-  await new Promise(resolve => setTimeout(resolve, 5))
-  views.fitInline(first!, 80)
-  views.fitInline(second!, 80)
-  await until(() => requests().filter(({ op }) => op === 'resize').length === 2)
-  assert.equal(views.list()[0], first)
-  views.fitInline(first!, 60)
-  await views.openFull(first!, { cols: 100, rows: 38 })
-  await new Promise(resolve => setTimeout(resolve, 300))
-  assert.deepEqual(first!.sent, { cols: 100, rows: 38, place: 'full' })
-})
+  const [first, second] = ids.map((id) => views.get(id)!);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await update(host, { view: first!.id, option: {} }, undefined, tuiContext);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  views.fitInline(first!, 80);
+  views.fitInline(second!, 80);
+  await until(() => requests().filter(({ op }) => op === "resize").length === 2);
+  assert.equal(views.list()[0], first);
+  views.fitInline(first!, 60);
+  await views.openFull(first!, { cols: 100, rows: 38 });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(first!.sent, { cols: 100, rows: 38, place: "full" });
+});
 
-test('views behind full screen slow down and hold their frames until it closes', async () => {
-  const { views, host, requests } = setup()
-  const shown = async () => views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!
-  const [full, covered] = [await shown(), await shown()]
-  const sent = (id: string, op: string) => requests().filter(request => request.view === id && request.op === op)
-  await until(() => sent(covered.id, 'ack').length === 1)
-  await views.openFull(full, { cols: 100, rows: 38 })
+test("views behind full screen slow down and hold their frames until it closes", async () => {
+  const { views, host, requests } = setup();
+  const shown = async () =>
+    views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
+  const [full, covered] = [await shown(), await shown()];
+  const sent = (id: string, op: string) =>
+    requests().filter((request) => request.view === id && request.op === op);
+  await until(() => sent(covered.id, "ack").length === 1);
+  await views.openFull(full, { cols: 100, rows: 38 });
   // A new size makes the stand-in renderer send a frame.
-  views.fitInline(covered, 80)
-  await until(() => sent(covered.id, 'ack').length === 2)
+  views.fitInline(covered, 80);
+  await until(() => sent(covered.id, "ack").length === 2);
   assert.deepEqual(
-    sent(covered.id, 'ack').map(({ shown, credit }) => [shown, credit]),
+    sent(covered.id, "ack").map(({ shown, credit }) => [shown, credit]),
     [
       [true, true],
       [true, false],
     ],
-  )
+  );
   // A tool call made meanwhile still finishes.
-  const added = await shown()
-  assert.equal(added.settled, true)
-  assert.equal(sent(added.id, 'open')[0].activity, 'background')
-  assert.equal(sent(covered.id, 'credit').length, 0)
-  views.closeFull(full)
-  await until(() => sent(covered.id, 'credit').length === 1 && sent(added.id, 'credit').length === 1)
+  const added = await shown();
+  assert.equal(added.settled, true);
+  assert.equal(sent(added.id, "open")[0].activity, "background");
+  assert.equal(sent(covered.id, "credit").length, 0);
+  views.closeFull(full);
+  await until(
+    () => sent(covered.id, "credit").length === 1 && sent(added.id, "credit").length === 1,
+  );
   assert.deepEqual(
-    sent(covered.id, 'activity').map(({ activity }) => activity),
-    ['background', 'visible'],
-  )
-  assert.equal(sent(added.id, 'activity').at(-1).activity, 'visible')
-})
+    sent(covered.id, "activity").map(({ activity }) => activity),
+    ["background", "visible"],
+  );
+  assert.equal(sent(added.id, "activity").at(-1).activity, "visible");
+});
 
-test('a view that froze behind full screen shows its latest picture afterwards', async () => {
-  const { views, host, written, requests } = setup()
-  const shown = async () => views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!
-  const [full, covered] = [await shown(), await shown()]
-  await views.openFull(full, { cols: 100, rows: 38 })
-  views.fitInline(covered, 80)
-  await until(() => requests().some(({ op, view, credit }) => op === 'ack' && view === covered.id && credit === false))
-  views.freeze(covered)
-  written.length = 0
-  views.ensureDrawn(covered)
-  views.closeFull(full)
-  views.ensureDrawn(covered)
-  await until(() => written.some(data => data.includes(`i=${covered.images.inline},`)))
-})
+test("a view that froze behind full screen shows its latest picture afterwards", async () => {
+  const { views, host, written, requests } = setup();
+  const shown = async () =>
+    views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
+  const [full, covered] = [await shown(), await shown()];
+  await views.openFull(full, { cols: 100, rows: 38 });
+  views.fitInline(covered, 80);
+  await until(() =>
+    requests().some(
+      ({ op, view, credit }) => op === "ack" && view === covered.id && credit === false,
+    ),
+  );
+  views.freeze(covered);
+  written.length = 0;
+  views.ensureDrawn(covered);
+  views.closeFull(full);
+  views.ensureDrawn(covered);
+  await until(() => written.some((data) => data.includes(`i=${covered.images.inline},`)));
+});
 
-test('a card keeps its title when a settled page changes its own', async () => {
-  const { views, screen, host } = setup()
-  const { details } = await show(host, { url: 'localhost/ticking' }, undefined, undefined, tuiContext)
-  const view = views.get(details.view!)!
-  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as never
-  const card = new Card({ view, views, screen, theme, shortcut: '', onOpen() {} })
-  await until(() => view.page.title === 'Inbox')
-  const [before] = card.render(80)
-  assert.match(before!, /Inbox/)
-  await until(() => view.page.title === '(1) Inbox')
-  assert.equal(card.render(80)[0], before)
-})
+test("a card keeps its title when a settled page changes its own", async () => {
+  const { views, screen, host } = setup();
+  const { details } = await show(
+    host,
+    { url: "localhost/ticking" },
+    undefined,
+    undefined,
+    tuiContext,
+  );
+  const view = views.get(details.view!)!;
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  } as never;
+  const card = new Card({ view, views, screen, theme, shortcut: "", onOpen() {} });
+  await until(() => view.page.title === "Inbox");
+  const [before] = card.render(80);
+  assert.match(before!, /Inbox/);
+  await until(() => view.page.title === "(1) Inbox");
+  assert.equal(card.render(80)[0], before);
+});
 
-test('running out of file descriptors is an error, not a crash', () => {
+test("running out of file descriptors is an error, not a crash", () => {
   const script = `
     import { openSync, writeSync } from 'node:fs'
-    import { Renderer } from ${JSON.stringify(join(import.meta.dirname, '../src/renderer.ts'))}
+    import { Renderer } from ${JSON.stringify(join(import.meta.dirname, "../src/renderer.ts"))}
     const no = () => {}
     const locate = async () => { try { for (;;) openSync('/dev/null') } catch { return process.execPath } }
     const renderer = new Renderer({ locate, cacheDirectory: '/tmp', onReady: no, onEvent: no, onDown: no })
     // Not console.log: on macOS, opening stdout takes a file descriptor.
-    await renderer.start().catch(error => writeSync(1, error.message + ' ' + renderer.running))`
-  const limited = 'ulimit -n 64; exec "$0" --input-type=module -e "$1"'
-  const out = execFileSync('sh', ['-c', limited, process.execPath, script], { encoding: 'utf8', timeout: 8000 })
-  assert.match(out, /Couldn't start .*EMFILE false/)
-})
+    await renderer.start().catch(error => writeSync(1, error.message + ' ' + renderer.running))`;
+  const limited = 'ulimit -n 64; exec "$0" --input-type=module -e "$1"';
+  const out = execFileSync("sh", ["-c", limited, process.execPath, script], {
+    encoding: "utf8",
+    timeout: 8000,
+  });
+  assert.match(out, /Couldn't start .*EMFILE false/);
+});
 
-test('a start after a stop is not cancelled by it', async () => {
-  const { views } = setup()
-  const first = views.renderer.start()
-  const stopped = views.stop()
-  const second = views.renderer.start()
-  await assert.rejects(first, /stopped/)
-  await Promise.all([stopped, second])
-  assert.equal(views.renderer.running, true)
-})
+test("a start after a stop is not cancelled by it", async () => {
+  const { views } = setup();
+  const first = views.renderer.start();
+  const stopped = views.stop();
+  const second = views.renderer.start();
+  await assert.rejects(first, /stopped/);
+  await Promise.all([stopped, second]);
+  assert.equal(views.renderer.running, true);
+});
 
-test('views left alone freeze, but pages and feeds stay live', async () => {
-  const { views, host } = setup()
-  const open: string[] = []
-  for (const input of [{ chart: {} }, { chart: {}, feed: 'x.jsonl' }, { url: 'localhost:3000' }]) {
-    open.push((await show(host, input, undefined, undefined, tuiContext)).details.view!)
+test("views left alone freeze, but pages and feeds stay live", async () => {
+  const { views, host } = setup();
+  const open: string[] = [];
+  for (const input of [{ chart: {} }, { chart: {}, feed: "x.jsonl" }, { url: "localhost:3000" }]) {
+    open.push((await show(host, input, undefined, undefined, tuiContext)).details.view!);
   }
-  const live = () => open.map(id => views.get(id)!.open)
-  views.sweep(Date.now() + 9 * 60_000)
-  assert.deepEqual(live(), [true, true, true])
-  views.sweep(Date.now() + 11 * 60_000)
-  assert.deepEqual(live(), [false, true, true])
-})
+  const live = () => open.map((id) => views.get(id)!.open);
+  views.sweep(Date.now() + 9 * 60_000);
+  assert.deepEqual(live(), [true, true, true]);
+  views.sweep(Date.now() + 11 * 60_000);
+  assert.deepEqual(live(), [false, true, true]);
+});
