@@ -38,7 +38,7 @@ function setup({ draws = true, liveViews = 6 } = {}) {
     liveViews,
     idleMinutes: 10,
     locate: async () => FAKE,
-    theme: () => ({ scheme: 'dark', background: null }),
+    theme: () => ({ scheme: 'dark', background: null, motion: true }),
     copy: () => {},
   })
   cleanups.push(async () => {
@@ -124,6 +124,15 @@ test('failures and page errors reach the model', async () => {
   assert.match((content[0] as { text: string }).text, /Errors reported while rendering:\n- boom/)
 })
 
+test('the latest error is kept until the page loads again', async () => {
+  const { views, host } = setup()
+  const result = await show(host, { html: '<script>throw 1</script>' }, undefined, undefined, tuiContext)
+  const view = views.get(result.details.view!)!
+  assert.match(view.problem!, /boom/)
+  await update(host, { view: view.id, reload: true }, undefined, tuiContext)
+  assert.equal(view.problem, undefined)
+})
+
 test('updates check the kind of view', async () => {
   const { host, requests } = setup()
   const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
@@ -175,7 +184,7 @@ test('a restored view draws its saved picture, again after a mode switch, and ru
     liveViews: 6,
     idleMinutes: 10,
     locate: async () => assert.fail('started the renderer'),
-    theme: () => ({ scheme: null, background: null }),
+    theme: () => ({ scheme: null, background: null, motion: true }),
     copy: () => {},
   })
   const view = later.restore(details.view!, wantedFrom({ chart: {} }, '/w'), details.cells)
@@ -259,7 +268,7 @@ test('aborting stops the wait, both while drawing and while starting', async () 
     liveViews: 6,
     idleMinutes: 10,
     locate: () => new Promise(() => {}),
-    theme: () => ({ scheme: null, background: null }),
+    theme: () => ({ scheme: null, background: null, motion: true }),
     copy: () => {},
   })
   const starting = new AbortController()

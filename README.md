@@ -31,13 +31,14 @@ Or show something yourself:
 |---|---|
 | `/tgk report.html` | Shows a file: a page, an image, or an [ECharts](https://echarts.apache.org) option in `.json` or `.js` |
 | `/tgk localhost:3000` | Shows a web page |
+| `/tgk shot.png --height 20` | Shows anything at a height you choose, in rows |
 | `/tgk open` | Picks a view to open full screen |
 | `/tgk status` | Checks the terminal and the renderer, downloading it if needed |
 | `/tgk stop` | Freezes every view and stops the renderer |
 
 **To open a view full screen**, click it, or press `Ctrl+Alt+G` for the latest one. Clicking works in pi's fullscreen mode; in regular mode, use the shortcut or `/tgk open`. `Esc` returns.
 
-On pages, `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctrl+-`, `Ctrl++` and `Ctrl+0` zoom. Ghostty and some other terminals keep those zoom keys for their own font size; use the `−` and `+` buttons in the toolbar there.
+On pages, `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctrl+-`, `Ctrl++` and `Ctrl+0` zoom. Ghostty and some other terminals keep those zoom keys for their own font size; use the `−` and `+` buttons in the toolbar there. `↗ browser` opens the page in your own browser, or copies its address over SSH.
 
 ## What the model gets
 
@@ -74,8 +75,9 @@ Optional, in `~/.pi/agent/tgk.json`. Run `/reload` after editing.
 | `transport` | `"auto"` | `"shm"` (shared memory, local only) or `"png"` |
 | `liveViews` | `6` | How many views run at once. Older ones keep their last picture |
 | `idleMinutes` | `10` | When an untouched view freezes. Web pages and live feeds don't |
+| `motion` | `true` | `false` stops charts from animating |
 | `background` | `""` | Terminal background as `#rrggbb`, if detection is wrong |
-| `confirm` | `"never"` | Ask before showing `"remote"` URLs, or `"always"` |
+| `confirm` | `"remote"` | Ask before the model shows a URL on another machine. `"always"` asks for every view, `"never"` for none |
 | `shortcut` | `"ctrl+alt+g"` | Opens the latest view. `""` turns it off |
 
 There are no project settings, because `tgPath` names a program to run.
@@ -85,10 +87,10 @@ A mistake never loosens `install` or `confirm`: an invalid value counts as `"nev
 ## Privacy and security
 
 - Pages run in tgk's own browser engine (Ladybird), with a temporary profile and none of your browser's cookies or logins.
-- **Pages and HTML can run JavaScript and use the network**, including `localhost`, and the model chooses what to show. pi doesn't ask before tool calls, and neither does pi-tgk unless you set `confirm`.
+- **Pages and HTML can run JavaScript and use the network**, including `localhost`, and the model chooses what to show. pi-tgk asks before showing a URL on another machine, and refuses when nobody can answer, as in `pi -p`. It doesn't ask about HTML the model writes, which can also reach the network, unless you set `confirm` to `"always"`.
 - Text from pages is stripped of control characters before it reaches your terminal. A page can set your clipboard only while you have it open full screen.
 - Pictures of your views are kept in `~/.pi/agent/tgk/posters` so that resumed sessions can show them. They're deleted after about 30 days.
-- pi-tgk has no telemetry. Its only request of its own is the renderer download.
+- pi-tgk has no telemetry. Its only request of its own is the renderer download. Renderer versions unused for 14 days are deleted after an update.
 
 ## Troubleshooting
 

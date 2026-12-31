@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, createWriteStream, type Stats } from 'node:fs'
-import { access, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
 import { homedir, release, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -39,6 +39,7 @@ const MIN_DARWIN = 24
 const STALL_MS = 60_000
 const UNPACK_MS = 5 * 60_000
 const DAY_MS = 24 * 60 * 60_000
+const UNUSED_DAYS = 14
 
 export type FindOptions = {
   tgPath: string
@@ -106,6 +107,7 @@ async function install(options: FindOptions): Promise<string> {
   const tg = join(target, 'bin', 'tg')
   await prune(options.home, 1, name => name.startsWith('.download-'))
   if (await executable(tg)) {
+    await removeOld(options.home)
     return tg
   }
   if (options.install === 'never') {
@@ -145,9 +147,33 @@ async function install(options: FindOptions): Promise<string> {
     if (!(await executable(tg))) {
       throw new Error(`${target} has no bin/tg. Delete that folder and try again.`)
     }
+    await removeOld(options.home)
     return tg
   } finally {
     await rm(work, { recursive: true, force: true })
+  }
+}
+
+/** Deletes releases that no version of pi-tgk has used for a while. */
+async function removeOld(home: string): Promise<void> {
+  // Tells other versions of pi-tgk that this release is still in use.
+  const now = new Date()
+  await utimes(join(home, TGK_VERSION), now, now).catch(() => undefined)
+  await prune(
+    home,
+    UNUSED_DAYS,
+    name => name !== TGK_VERSION && /^\d+\.\d+\.\d+/.test(name) && isIdle(join(home, name)),
+  )
+}
+
+/** Whether no process is running from `directory`. If that can't be told, assumes one is. */
+async function isIdle(directory: string): Promise<boolean> {
+  try {
+    await run('pgrep', ['-f', `${directory}/`.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')])
+    return false
+  } catch (error) {
+    // 1 means that nothing matched; anything else is a failure to look.
+    return (error as { code?: unknown }).code === 1
   }
 }
 
@@ -234,11 +260,15 @@ async function executable(path: string): Promise<boolean> {
 }
 
 /** Deletes what `chosen` picks in `directory` if it hasn't been written for `days`, as far as it can. */
-export async function prune(directory: string, days: number, chosen: (name: string, info: Stats) => boolean): Promise<void> {
+export async function prune(
+  directory: string,
+  days: number,
+  chosen: (name: string, info: Stats) => boolean | Promise<boolean>,
+): Promise<void> {
   for (const name of await readdir(directory).catch(() => [])) {
     const path = join(directory, name)
     const info = await stat(path).catch(() => undefined)
-    if (info !== undefined && chosen(name, info) && Date.now() - info.mtimeMs > days * DAY_MS) {
+    if (info !== undefined && Date.now() - info.mtimeMs > days * DAY_MS && (await chosen(name, info))) {
       await rm(path, { recursive: true, force: true }).catch(() => undefined)
     }
   }

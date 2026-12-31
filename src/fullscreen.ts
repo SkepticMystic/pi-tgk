@@ -34,6 +34,7 @@ export class FullScreen implements Component {
   readonly #screen: Screen
   readonly #theme: Theme
   readonly #close: () => void
+  readonly #browse: (url: string) => Promise<string>
   readonly #ownsMouse: boolean
   #hits: Array<{ from: number; to: number; press: () => void }> = []
   #choice = 0
@@ -49,12 +50,21 @@ export class FullScreen implements Component {
   /** The first half of a character that takes two UTF-16 units. */
   #half = ''
 
-  constructor(options: { view: View; views: Views; screen: Screen; theme: Theme; close: () => void }) {
+  constructor(options: {
+    view: View
+    views: Views
+    screen: Screen
+    theme: Theme
+    close: () => void
+    /** Opens an address in the user's own browser, and resolves with what to tell them. */
+    browse: (url: string) => Promise<string>
+  }) {
     this.#view = options.view
     this.#views = options.views
     this.#screen = options.screen
     this.#theme = options.theme
     this.#close = options.close
+    this.#browse = options.browse
     this.#ownsMouse = options.screen.tui?.mode === 'regular'
     if (this.#ownsMouse) {
       this.#screen.write(MOUSE_ON)
@@ -127,6 +137,7 @@ export class FullScreen implements Component {
       { label: '−', press: () => this.#zoom(-1) },
       { label: `${Math.round(zoom * 100)}%`, press: () => this.#zoom(0) },
       { label: '+', press: () => this.#zoom(1) },
+      ...(url !== undefined && /^https?:/i.test(url) ? [{ label: '↗ browser', press: () => this.#openOutside(url) }] : []),
       { label: '✕ close', press: this.#close },
     ]
     const size = (buttons: Button[]) => buttons.reduce((sum, { label }) => sum + visibleWidth(label) + 2, 0)
@@ -135,6 +146,13 @@ export class FullScreen implements Component {
     const shown = url === undefined || url.startsWith('about:') ? (view.title ?? '') : url
     const address = room > 8 ? pad(theme.fg('muted', printable(shown)), room - 2) + '  ' : ' '.repeat(room)
     return truncateToWidth(start + address + this.#place(after, size(before) + room), width, '')
+  }
+
+  #openOutside(url: string): void {
+    void this.#browse(url).then(message => {
+      this.#view.hover = message
+      this.#screen.redraw()
+    })
   }
 
   #place(buttons: Button[], from: number): string {
@@ -151,7 +169,7 @@ export class FullScreen implements Component {
   #footer(width: number): string {
     const theme = this.#theme
     this.#trackMenu()
-    const { dialog, menu, hover, failure, natural, kind, status } = this.#view
+    const { dialog, menu, hover, failure, problem, natural, kind, status } = this.#view
     if (dialog !== undefined) {
       // The page chooses how long the message is, so it gets what the answer and the keys leave over.
       const typed = [...printable(dialog.answer)].slice(-Math.max(1, Math.floor(width / 4))).join('')
@@ -173,6 +191,11 @@ export class FullScreen implements Component {
     }
     if (hover !== undefined) {
       return pad(printable(hover), width)
+    }
+    if (problem !== undefined) {
+      const rest = ' · Esc to return'
+      const message = truncateToWidth(`✗ ${printable(problem)}`, Math.max(0, width - rest.length), '…')
+      return pad(`${theme.fg('error', message)}${theme.fg('dim', rest)}`, width)
     }
     const hint =
       status === 'loading'

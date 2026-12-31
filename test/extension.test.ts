@@ -143,6 +143,13 @@ test('registers its tools, command and shortcut', async () => {
   assert.deepEqual(pi.widget().render(80), [])
 })
 
+test('charts hold still when motion is off', async () => {
+  const pi = await load({ config: { motion: false } })
+  await pi.show({ chart: {} })
+  const themes = pi.requests().filter(request => request.op === 'theme')
+  assert.ok(themes.length > 0 && themes.every(request => request.motion === false))
+})
+
 test('a card fits its width and holds the picture', async () => {
   const pi = await load()
   const args = { chart: {}, title: 'A \x1b]0;pwned\x07title' }

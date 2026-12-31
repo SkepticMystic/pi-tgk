@@ -11,6 +11,7 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { Container, type KeyId, Text } from '@earendil-works/pi-tui'
 import { Value } from 'typebox/value'
+import { browse } from './browser.ts'
 import { Card, titleOf } from './card.ts'
 import { configPath, loadConfig } from './config.ts'
 import { FullScreen } from './fullscreen.ts'
@@ -50,13 +51,18 @@ export default function tgk(pi: ExtensionAPI): void {
   let found: Found | undefined
   let fullScreen = false
 
+  const copy = (text: string) => void copyToClipboard(text).catch(() => undefined)
   const views = new Views({
     screen,
     cacheDirectory,
     liveViews: config.liveViews,
     idleMinutes: config.idleMinutes,
-    copy: text => void copyToClipboard(text).catch(() => undefined),
-    theme: () => ({ scheme: context?.mode === 'tui' ? (context.ui.theme.appearance ?? null) : null, background }),
+    copy,
+    theme: () => ({
+      scheme: context?.mode === 'tui' ? (context.ui.theme.appearance ?? null) : null,
+      background,
+      motion: config.motion,
+    }),
     locate: async signal => {
       try {
         found = await findTg({
@@ -98,7 +104,8 @@ export default function tgk(pi: ExtensionAPI): void {
     fullScreen = true
     try {
       await context.ui.custom<void>(
-        (_tui, theme, _keys, done) => new FullScreen({ view, views, screen, theme, close: () => done() }),
+        (_tui, theme, _keys, done) =>
+          new FullScreen({ view, views, screen, theme, close: () => done(), browse: url => browse(url, copy) }),
         { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left', margin: 0 } },
       )
     } finally {
@@ -307,7 +314,7 @@ export default function tgk(pi: ExtensionAPI): void {
       `Views: ${all.length}, ${all.filter(view => view.open).length} live`,
       `Settings: ${configPath(getAgentDir())}`,
       ...problems.map(problem => `  ! ${problem}`),
-      'Usage: /tgk <file or URL> · /tgk open · /tgk stop',
+      'Usage: /tgk <file or URL> [--height rows] · /tgk open · /tgk stop',
     ].join('\n')
   }
 

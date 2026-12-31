@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
@@ -10,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -100,6 +102,33 @@ test('a damaged release is replaced, and abandoned downloads are cleaned up', as
   utimesSync(join(home, '.download-old'), longAgo, longAgo)
   await findTg(options('damaged'))
   assert.deepEqual(readdirSync(home), [TGK_VERSION])
+})
+
+test('old releases go once nothing has used them for a while', async () => {
+  const home = join(root, 'old')
+  const age = (name: string, days: number) => {
+    const then = Date.now() / 1000 - days * 24 * 60 * 60
+    mkdirSync(join(home, name), { recursive: true })
+    utimesSync(join(home, name), then, then)
+  }
+  age('0.0.1', 15)
+  age('0.0.2', 13)
+  age('0.0.3', 15)
+  age('notes', 15)
+  const running = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)', join(home, '0.0.3', 'bin', 'tg')])
+  await once(running, 'spawn')
+  try {
+    await findTg(options('old'))
+    assert.deepEqual(readdirSync(home).sort(), ['0.0.2', '0.0.3', TGK_VERSION, 'notes'].sort())
+  } finally {
+    running.kill()
+    await once(running, 'exit')
+  }
+  // Using a release keeps it.
+  age(TGK_VERSION, 30)
+  await findTg(options('old'))
+  assert.deepEqual(readdirSync(home).sort(), ['0.0.2', TGK_VERSION, 'notes'].sort())
+  assert.ok(Date.now() - statSync(join(home, TGK_VERSION)).mtimeMs < 60_000)
 })
 
 test('missing platforms, missing files and turned-off installs explain what to do', async () => {

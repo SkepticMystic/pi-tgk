@@ -1,6 +1,6 @@
 // Validates what to show and works out how big it should be.
 //
-// The function-in-JSON check and the sizing rules follow tgk-claude (MIT); see THIRD_PARTY_NOTICES.md.
+// The function-in-JSON check, the sizing rules and SVG titles follow tgk-claude (MIT); see THIRD_PARTY_NOTICES.md.
 
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -77,30 +77,54 @@ export function wantedFrom(input: ShowInput, cwd: string): Wanted {
     return { spec: { image }, kind: /\.svg$/i.test(image) ? 'svg' : 'image', title: title ?? baseName(image), height }
   }
   if (source === 'svg') {
-    return { spec: { svg: value }, kind: 'svg', title: title ?? markupTitle(value), height }
+    return { spec: { svg: value }, kind: 'svg', title: title ?? titleIn(value, SVG_TITLE), height }
   }
   const { zoom } = input
   if (source === 'html') {
-    return { spec: { html: value, zoom }, kind: 'html', title: title ?? markupTitle(value), height }
+    return { spec: { html: value, zoom }, kind: 'html', title: title ?? titleIn(value, HTML_TITLE), height }
   }
   const url = pageAddress(value.trim(), cwd)
   const name = hostOf(url) || baseName(value.trim().replace(/^@|[?#].*$/gs, ''))
   return { spec: { url, zoom }, kind: 'page', title: title ?? name, height }
 }
 
-/** What `/tgk <argument>` shows: an address, an image, an HTML file, or a chart file. */
-export function wantedFromArgument(argument: string, cwd: string, readText: (path: string) => string): Wanted {
+/** What `/tgk <argument>` shows: an address, an image, an HTML file, or a chart file, with an optional `--height`. */
+export function wantedFromArgument(raw: string, cwd: string, readText: (path: string) => string): Wanted {
+  const flag = /(?:^|\s)--height(?:[\s=]+(\S+))?(?=\s|$)/.exec(raw)
+  if (flag !== null && !/^[1-9]\d*$/.test(flag[1] ?? '')) {
+    throw new Error('--height needs a number of rows, such as --height 20.')
+  }
+  const height = flag === null ? undefined : Number(flag[1])
+  const argument = flag === null ? raw : (raw.slice(0, flag.index) + raw.slice(flag.index + flag[0].length)).trim()
+  if (argument === '') {
+    throw new Error('Name a file or URL to show.')
+  }
   const extension = /\.([a-z0-9]+)$/i.exec(argument)?.[1]?.toLowerCase() ?? ''
   if (!hasScheme(argument)) {
     if (extension === 'json' || extension === 'js') {
       const path = localPath(argument, cwd)
-      return wantedFrom({ chart: readText(path), title: baseName(path) }, cwd)
+      const text = readText(path)
+      const chart = extension === 'json' ? chartFromJson(text, baseName(path)) : text
+      return wantedFrom({ chart, title: baseName(path), height }, cwd)
     }
     if (IMAGES.has(extension)) {
-      return wantedFrom({ image: argument }, cwd)
+      return wantedFrom({ image: argument, height }, cwd)
     }
   }
-  return wantedFrom({ url: argument }, cwd)
+  return wantedFrom({ url: argument, height }, cwd)
+}
+
+function chartFromJson(text: string, name: string): Record<string, unknown> {
+  let chart: unknown
+  try {
+    chart = JSON.parse(text)
+  } catch (error) {
+    throw new Error(`${name} isn't valid JSON: ${(error as Error).message}`)
+  }
+  if (typeof chart !== 'object' || chart === null || Array.isArray(chart)) {
+    throw new Error(`${name} must hold an ECharts option object.`)
+  }
+  return chart as Record<string, unknown>
 }
 
 const IMAGES = new Set('png apng jpg jpeg jfif gif webp avif heic heif bmp ico tif tiff jxl qoi tga svg'.split(' '))
@@ -172,9 +196,15 @@ function chartTitle(chart: Record<string, unknown> | string): string | undefined
   return typeof first?.text === 'string' ? first.text.trim() || undefined : undefined
 }
 
-function markupTitle(markup: string): string | undefined {
+const HTML_TITLE = /<title[^>]*>([^<]{1,200})<\/title>/i
+// Only a title directly inside <svg> names the picture; on a shape, it's a tooltip. No two parts of the
+// pattern before <svg> can match the same text, so one without a title fails fast.
+const SVG_TITLE =
+  /^(?:\s|<\?(?:(?!\?>)[^])*\?>|<!--(?:(?!-->)[^])*-->|<!DOCTYPE[^>[]*(?:\[[^\]]*\])?[^>]*>)*<svg\b[^>]*>\s*<title[^>]*>([^<]{1,200})<\/title>/i
+
+function titleIn(markup: string, pattern: RegExp): string | undefined {
   // Titles come first in both formats; a short prefix avoids scanning large documents.
-  return /<title[^>]*>([^<]{1,200})<\/title>/i.exec(markup.slice(0, 4096))?.[1]?.trim() || undefined
+  return pattern.exec(markup.slice(0, 4096))?.[1]?.trim() || undefined
 }
 
 /**

@@ -16,6 +16,8 @@ export type Config = {
   liveViews: number
   /** Minutes before an untouched view freezes. Web pages and feeds stay live. */
   idleMinutes: number
+  /** Whether charts animate. */
+  motion: boolean
   /** Terminal background as #rrggbb, if detection gets it wrong. */
   background: string
   /** Ask before showing a view. `remote` asks only for URLs that aren't on this machine. */
@@ -31,8 +33,9 @@ export const DEFAULTS: Config = {
   transport: 'auto',
   liveViews: 6,
   idleMinutes: 10,
+  motion: true,
   background: '',
-  confirm: 'never',
+  confirm: 'remote',
   shortcut: 'ctrl+alt+g',
 }
 

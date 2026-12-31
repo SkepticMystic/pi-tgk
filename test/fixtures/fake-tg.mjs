@@ -71,6 +71,10 @@ createInterface({ input: process.stdin })
     } else if (op === 'update' && request.update.fake === 'fatal') {
       say({ event: 'error', view, fatal: true, cause: 'content', message: 'bad update' })
     } else if (op === 'update' || op === 'navigate' || op === 'reload') {
+      if (op !== 'update') {
+        say({ event: 'page', view, loading: true })
+        say({ event: 'page', view, loading: false })
+      }
       say({ event: 'settled', view })
     } else if (op === 'credit' && refused.has(view)) {
       frame(view, refused.get(view))

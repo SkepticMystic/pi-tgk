@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { visibleWidth } from '@earendil-works/pi-tui'
+import { browse } from '../src/browser.ts'
 import { DEFAULTS, loadConfig, parseConfig } from '../src/config.ts'
 import { DIACRITICS } from '../src/diacritics.ts'
 import { FullScreen, keyFrom } from '../src/fullscreen.ts'
@@ -115,6 +116,75 @@ test('/tgk picks the kind from the file name', () => {
   assert.equal(wantedFromArgument('http://a.com/x.png', '/w', read).kind, 'page')
 })
 
+test('/tgk takes a height anywhere, and says what is wrong with it', () => {
+  const read = () => '{}'
+  for (const argument of ['my shot.png --height 20', '--height 20 my shot.png', 'my shot.png --height=20']) {
+    const { spec, height } = wantedFromArgument(argument, '/w', read)
+    assert.deepEqual([spec.image, height], ['/w/my shot.png', 20], argument)
+  }
+  assert.equal(wantedFromArgument('c.json --height 9', '/w', read).height, 9)
+  assert.equal(wantedFromArgument('localhost:3000 --height 9', '/w', read).spec.url, 'localhost:3000')
+  assert.equal(wantedFromArgument('--heights.png', '/w', read).spec.image, '/w/--heights.png')
+  for (const argument of ['x.png --height', '--height x.png', 'x.png --height 0', 'x.png --height -3']) {
+    assert.throws(() => wantedFromArgument(argument, '/w', read), /number of rows/, argument)
+  }
+  assert.throws(() => wantedFromArgument('--height 20', '/w', read), /Name a file/)
+})
+
+test('a broken chart file is reported as JSON, and scripts are left alone', () => {
+  assert.throws(() => wantedFromArgument('a/c.json', '/w', () => '{"series": [1,}'), /^Error: c\.json isn't valid JSON: /)
+  for (const text of ['null', '3', '[]']) {
+    assert.throws(() => wantedFromArgument('c.json', '/w', () => text), /option object/, text)
+  }
+  assert.equal(wantedFromArgument('c.js', '/w', () => 'option = {}').spec.chart, 'option = {}')
+})
+
+test('an SVG is named by its own title, not by a tooltip on a shape', () => {
+  const title = (svg: string) => wantedFrom({ svg }, '/w').title
+  assert.equal(title('<svg viewBox="0 0 9 9"><rect><title>tooltip</title></rect></svg>'), undefined)
+  assert.equal(title('<?xml version="1.0"?>\n<!-- a > b -->\n<!DOCTYPE svg>\n<svg>\n <title>Flow</title></svg>'), 'Flow')
+  const start = Date.now()
+  assert.equal(title('<!---->'.repeat(500)), undefined)
+  assert.equal(title(`${' '.repeat(4000)}<svg>`), undefined)
+  assert.ok(Date.now() - start < 500)
+})
+
+test('pages open in the browser, or are copied where there is none', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pi-tgk-browse-'))
+  const { PATH, SSH_CONNECTION, SSH_TTY } = process.env
+  const copied: string[] = []
+  const go = (url: string) => browse(url, text => copied.push(text))
+  try {
+    delete process.env.SSH_CONNECTION
+    delete process.env.SSH_TTY
+    const opened = join(directory, 'opened')
+    for (const name of ['open', 'xdg-open']) {
+      writeFileSync(join(directory, name), `#!/bin/sh\nprintf %s "$1" > '${opened}'\n`, { mode: 0o755 })
+    }
+    process.env.PATH = directory
+    assert.match(await go('https://a.com/?q=$(id)&b'), /Opened/)
+    for (let tries = 0; !existsSync(opened) || readFileSync(opened, 'utf8') === ''; tries += 1) {
+      assert.ok(tries < 200, 'timed out')
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(readFileSync(opened, 'utf8'), 'https://a.com/?q=$(id)&b')
+    assert.deepEqual(copied, [])
+    process.env.PATH = join(directory, 'nothing')
+    assert.match(await go('https://b.com'), /Copied/)
+    process.env.PATH = directory
+    process.env.SSH_CONNECTION = '1'
+    assert.match(await go('https://c.com'), /Copied/)
+    assert.deepEqual(copied, ['https://b.com/', 'https://c.com/'])
+    assert.throws(() => go('file:///etc/passwd'), /Not a web address/)
+  } finally {
+    for (const [name, value] of Object.entries({ PATH, SSH_CONNECTION, SSH_TTY })) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('functions written as JSON strings are rejected, and ordinary text is not', () => {
   const reject = (chart: unknown) => rejectFunctionText(chart, 'chart', 'x')
   assert.throws(() => reject({ tooltip: { valueFormatter: '(v) => v + "ms"' } }), /chart\.tooltip\.valueFormatter/)
@@ -147,6 +217,11 @@ test('bad settings are reported and the good ones kept', () => {
   assert.deepEqual(config, { ...DEFAULTS, liveViews: 3 })
   assert.equal(problems.length, 3)
   assert.equal(parseConfig([]).problems.length, 1)
+})
+
+test('pages from other machines need approval unless the settings say otherwise', () => {
+  assert.equal(parseConfig({}).config.confirm, 'remote')
+  assert.equal(parseConfig({ confirm: 'never' }).config.confirm, 'never')
 })
 
 test('a mistake in the settings never turns off a safeguard', () => {
@@ -196,6 +271,7 @@ function fullScreen(view: object) {
     screen: { cols: 80, rows: 24, redraw() {}, write() {} },
     theme,
     close() {},
+    browse: async (url: string) => `opened ${url}`,
   } as never)
   const footer = () => component.render(80).at(-1)!
   footer()
@@ -265,6 +341,27 @@ test('a long dialog message leaves room for the answer and the keys', () => {
   const { footer } = fullScreen({ dialog: { kind: 'prompt', message: 'Where to? '.repeat(20), answer: 'staging' } })
   assert.match(footer(), /^Where to\?.*staging▏.*Esc to cancel/)
   assert.equal(visibleWidth(footer()), 80)
+})
+
+test('an error shows below the view, without hiding the way back or a tooltip', () => {
+  const { view, footer } = fullScreen({ problem: `boom\x1b[2J ${'x'.repeat(200)}` })
+  assert.match(footer(), /^✗ boom \[2J x+.*Esc to return/)
+  assert.equal(visibleWidth(footer()), 80)
+  view.hover = 'https://a.com'
+  assert.match(footer(), /^https:\/\/a\.com/)
+})
+
+test('only web pages offer the browser', async () => {
+  const { component, footer } = fullScreen({ kind: 'page', page: { url: 'https://a.com/' } })
+  const toolbar = component.render(80)[0]!
+  assert.equal(visibleWidth(toolbar), 80)
+  const x = visibleWidth(toolbar.slice(0, toolbar.indexOf('↗')))
+  component.handleInput(`\x1b[<0;${x + 1};1M`)
+  await Promise.resolve()
+  assert.match(footer(), /^opened https:\/\/a\.com\//)
+  for (const url of ['file:///w/x.html', 'about:blank', undefined]) {
+    assert.doesNotMatch(fullScreen({ kind: 'page', page: { url } }).component.render(80)[0]!, /browser/)
+  }
 })
 
 test('page text cannot carry escape sequences', () => {

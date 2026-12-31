@@ -42,6 +42,8 @@ export type View = Wanted & {
   menu?: MenuItem[]
   errors: string[]
   errorCount: number
+  /** The latest error from what the view shows now. */
+  problem?: string
   usedAt: number
   /** The terminal surface that has the inline picture. */
   drawnOn?: string
@@ -76,7 +78,7 @@ export type ViewsOptions = {
   cacheDirectory: string
   liveViews: number
   idleMinutes: number
-  theme: () => { scheme: 'dark' | 'light' | null; background: string | null }
+  theme: () => { scheme: 'dark' | 'light' | null; background: string | null; motion: boolean }
   copy: (text: string) => void
 }
 
@@ -208,7 +210,7 @@ export class Views {
     view.open = true
     view.status = 'loading'
     view.failure = undefined
-    view.hover = view.dialog = view.menu = undefined
+    view.hover = view.dialog = view.menu = view.problem = undefined
     view.settled = false
     view.errors = []
     view.errorCount = 0
@@ -265,6 +267,7 @@ export class Views {
   /** Changes a chart, and remembers the change in case the renderer restarts. */
   updateChart(view: View, update: Record<string, unknown>): void {
     view.updates.push(update)
+    view.problem = undefined
     this.input(view, { op: 'update', update })
   }
 
@@ -327,7 +330,7 @@ export class Views {
   }
 
   sendTheme(): void {
-    this.renderer.send({ op: 'theme', ...this.#options.theme(), motion: true })
+    this.renderer.send({ op: 'theme', ...this.#options.theme() })
   }
 
   /** Stops the renderer. Views keep their pictures and can run again later. */
@@ -539,6 +542,9 @@ export class Views {
         wake(view)
         break
       case 'page':
+        if (event.loading === true && !view.page.loading) {
+          view.problem = undefined
+        }
         for (const key of ['title', 'url', 'loading', 'back', 'forward', 'zoom'] as const) {
           if (event[key] !== undefined && event[key] !== null) {
             Object.assign(view.page, { [key]: event[key] })
@@ -557,7 +563,11 @@ export class Views {
       case 'console':
         if (event.level === 'error') {
           view.errorCount += 1
-          view.errors = [...view.errors, String(event.text).slice(0, 2000)].slice(-MAX_ERRORS)
+          view.problem = String(event.text).slice(0, 2000)
+          view.errors = [...view.errors, view.problem].slice(-MAX_ERRORS)
+          if (view.place === 'full') {
+            break
+          }
         }
         return
       case 'dialog':
