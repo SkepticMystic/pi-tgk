@@ -1,0 +1,608 @@
+// Tracks every view: opens it in the renderer, sizes it, moves its frames to the terminal, and
+// freezes the ones nobody is using.
+//
+// A view has one renderer instance that moves between the transcript and full screen, so scrolling
+// and zooming carry over. It has a terminal image for each place, so the transcript still has its
+// picture when the full-screen view closes.
+
+import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { type Cells, newImageId, type Pixels } from './kitty.ts'
+import { Renderer, type RendererEvent } from './renderer.ts'
+import type { Screen } from './screen.ts'
+import { inlineCells, keepsOwnSize, type Wanted } from './specs.ts'
+
+export type Place = 'inline' | 'full'
+/** `still` keeps its last picture; `asleep` came from an earlier session and hasn't run in this one. */
+export type Status = 'asleep' | 'loading' | 'live' | 'still' | 'failed'
+export type Dialog = { kind: 'alert' | 'confirm' | 'prompt'; message: string; answer: string }
+export type MenuItem = { id: number; label: string; selected: boolean; enabled: boolean }
+export type Outcome = { settled: boolean; failed?: string; errors: string[] }
+
+export type View = Wanted & {
+  id: string
+  status: Status
+  failure?: string
+  place: Place
+  images: Record<Place, number>
+  cells: Partial<Record<Place, Cells>>
+  /** The size last requested, and for which place. */
+  sent?: Cells & { place: Place }
+  /** The transcript width the inline size was worked out for. */
+  inlineWidth?: number
+  open: boolean
+  settled: boolean
+  page: { title?: string; url?: string; loading?: boolean; back?: boolean; forward?: boolean; zoom?: number }
+  natural?: { width: number; height: number }
+  hover?: string
+  dialog?: Dialog
+  menu?: MenuItem[]
+  errors: string[]
+  errorCount: number
+  usedAt: number
+  /** The terminal surface that has the inline picture. */
+  drawnOn?: string
+  /** Counts pictures saved to disk, so a still copy knows when to reload. */
+  posters: number
+  waiters: Set<() => void>
+  /** Tool calls working on this view, which must not be frozen under them. */
+  busy: number
+  /** Changes made since it was shown, and the renderer process that knows about them. */
+  updates: Array<Record<string, unknown>>
+  generation?: number
+}
+
+const RESIZE_MS = 250
+const RETRY_MS = 100
+const SWEEP_MS = 30_000
+const MAX_ERRORS = 12
+const PNG_LIMIT = 2 * 1024 * 1024
+// The transcript card is indented by one column on each side.
+export const CARD_MARGIN = 1
+
+export type ViewsOptions = {
+  screen: Screen
+  locate: (signal: AbortSignal) => Promise<string>
+  cacheDirectory: string
+  liveViews: number
+  idleMinutes: number
+  theme: () => { scheme: 'dark' | 'light' | null; background: string | null }
+  copy: (text: string) => void
+}
+
+export class Views {
+  readonly #options: ViewsOptions
+  readonly #screen: Screen
+  readonly renderer: Renderer
+  readonly #views = new Map<string, View>()
+  readonly #resizes = new Map<string, NodeJS.Timeout>()
+  readonly #snapshots = new Map<number, (png: string | undefined) => void>()
+  #nextSnapshot = 1
+  #sweeper: NodeJS.Timeout | undefined
+  #cell = { width: 16, height: 34 }
+  /** False when the browser engine is unavailable and only images can be shown. */
+  engine: { ok: boolean; message?: string } | undefined
+
+  constructor(options: ViewsOptions) {
+    this.#options = options
+    this.#screen = options.screen
+    this.renderer = new Renderer({
+      locate: options.locate,
+      cacheDirectory: options.cacheDirectory,
+      onReady: hello => {
+        this.#setCell(hello.cell)
+        this.sendTheme()
+        if (this.#screen.graphics.mode !== 'shm') {
+          this.renderer.send({ op: 'frames', as: 'png', limit: PNG_LIMIT })
+        }
+      },
+      onEvent: event => this.#onEvent(event),
+      onDown: why => this.#onDown(why),
+    })
+  }
+
+  // ── Creating and finding views ─────────────────────────────────────────────────────────────
+
+  create(wanted: Wanted): View {
+    return this.#add(`v${randomUUID().replaceAll('-', '').slice(0, 10)}`, wanted, 'loading')
+  }
+
+  /** Registers a view saved in the session. It shows its last picture and runs only when asked to. */
+  restore(id: string, wanted: Wanted, cells: Cells | undefined): View {
+    const known = this.#views.get(id)
+    if (known !== undefined) {
+      return known
+    }
+    const view = this.#add(id, wanted, 'asleep')
+    view.cells.inline = cells
+    return view
+  }
+
+  #add(id: string, wanted: Wanted, status: Status): View {
+    const taken = (image: number) =>
+      [...this.#views.values()].some(view => view.images.inline === image || view.images.full === image)
+    const inline = newImageId(taken)
+    const view: View = {
+      ...wanted,
+      id,
+      status,
+      place: 'inline',
+      images: { inline, full: newImageId(image => image === inline || taken(image)) },
+      cells: {},
+      open: false,
+      settled: false,
+      page: {},
+      errors: [],
+      errorCount: 0,
+      usedAt: Date.now(),
+      posters: 0,
+      busy: 0,
+      updates: [],
+      waiters: new Set(),
+    }
+    this.#views.set(id, view)
+    return view
+  }
+
+  get(id: string): View | undefined {
+    return this.#views.get(id)
+  }
+
+  /** Most recently used first. */
+  list(): View[] {
+    return [...this.#views.values()].reverse().sort((a, b) => b.usedAt - a.usedAt)
+  }
+
+  // ── Running views ──────────────────────────────────────────────────────────────────────────
+
+  /** Runs `work` with the view kept live, then applies the limit on live views. */
+  async using<T>(view: View, work: () => Promise<T>): Promise<T> {
+    view.busy += 1
+    try {
+      return await work()
+    } finally {
+      view.busy -= 1
+      this.#limitLive()
+    }
+  }
+
+  /**
+   * Starts the renderer if needed and opens the view in it. Aborting `signal` stops waiting but lets
+   * a download finish, so the next attempt has it.
+   */
+  async run(view: View, signal?: AbortSignal): Promise<void> {
+    await unlessAborted(this.renderer.start(), signal)
+    view.usedAt = Date.now()
+    if (view.open) {
+      return
+    }
+    view.open = true
+    view.status = 'loading'
+    view.failure = undefined
+    view.settled = false
+    view.errors = []
+    view.errorCount = 0
+    view.drawnOn = this.#screen.surface
+    const cells = view.place === 'full' && view.cells.full !== undefined ? view.cells.full : this.#wantInline(view)
+    view.sent = { ...cells, place: view.place }
+    this.renderer.send({ op: 'open', view: view.id, spec: view.spec, ...cells, activity: activityOf(view) })
+    // The renderer remembers updates when a view reopens, but a new process has never seen them.
+    if (view.generation !== this.renderer.generation) {
+      for (const update of view.updates) {
+        this.renderer.send({ op: 'update', view: view.id, update })
+      }
+    }
+    view.generation = this.renderer.generation
+    this.#limitLive()
+    this.#sweeper ??= setInterval(() => this.sweep(), SWEEP_MS).unref()
+    this.#screen.redraw()
+  }
+
+  input(view: View, request: Record<string, unknown>): void {
+    view.usedAt = Date.now()
+    if (view.open) {
+      this.renderer.send({ ...request, view: view.id })
+    }
+  }
+
+  /** Changes a chart, and remembers the change in case the renderer restarts. */
+  updateChart(view: View, update: Record<string, unknown>): void {
+    view.updates.push(update)
+    this.input(view, { op: 'update', update })
+  }
+
+  freeze(view: View): void {
+    if (view.open) {
+      this.renderer.send({ op: 'freeze', view: view.id })
+      view.open = false
+      view.status = 'still'
+      wake(view)
+    }
+  }
+
+  /** Waits for the view to finish drawing, fail, time out, or be cancelled. */
+  settle(view: View, ms: number, signal?: AbortSignal): Promise<Outcome> {
+    const outcome = (): Outcome => ({ settled: view.settled, failed: view.failure, errors: [...view.errors] })
+    if (view.settled || !view.open || signal?.aborted) {
+      return Promise.resolve(outcome())
+    }
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', finish)
+        view.waiters.delete(finish)
+        resolve(outcome())
+      }
+      const timer = setTimeout(finish, ms)
+      signal?.addEventListener('abort', finish)
+      view.waiters.add(finish)
+    })
+  }
+
+  /** A PNG of the view as base64, or undefined if there is nothing to capture. */
+  snapshot(view: View, width: number, ms: number): Promise<string | undefined> {
+    if (!view.open) {
+      return Promise.resolve(undefined)
+    }
+    const request = this.#nextSnapshot++
+    return new Promise(resolve => {
+      const finish = (png: string | undefined) => {
+        clearTimeout(timer)
+        this.#snapshots.delete(request)
+        resolve(png)
+      }
+      const timer = setTimeout(() => finish(undefined), ms)
+      this.#snapshots.set(request, finish)
+      this.renderer.send({ op: 'snapshot', view: view.id, request, width })
+    })
+  }
+
+  sendTheme(): void {
+    this.renderer.send({ op: 'theme', ...this.#options.theme(), motion: true })
+  }
+
+  /** Stops the renderer. Views keep their pictures and can run again later. */
+  stop(): Promise<void> {
+    for (const view of this.#views.values()) {
+      this.freeze(view)
+    }
+    clearInterval(this.#sweeper)
+    this.#sweeper = undefined
+    for (const timer of this.#resizes.values()) {
+      clearTimeout(timer)
+    }
+    this.#resizes.clear()
+    return this.renderer.stop()
+  }
+
+  // ── Sizes and places ───────────────────────────────────────────────────────────────────────
+
+  /** Called while the transcript draws a card, with the width it has. */
+  fitInline(view: View, width: number): void {
+    if (view.inlineWidth === width) {
+      return
+    }
+    const first = view.inlineWidth === undefined
+    view.inlineWidth = width
+    if (!view.open || view.place !== 'inline') {
+      return
+    }
+    // Dragging a window edge changes the width many times; only the last one matters.
+    clearTimeout(this.#resizes.get(view.id))
+    this.#resizes.set(
+      view.id,
+      setTimeout(
+        () => {
+          this.#resizes.delete(view.id)
+          this.#resize(view, this.#wantInline(view))
+        },
+        first ? 0 : RESIZE_MS,
+      ),
+    )
+  }
+
+  #wantInline(view: View): Cells {
+    const width = view.inlineWidth ?? this.#screen.cols
+    return inlineCells(view, Math.max(8, width - 2 * CARD_MARGIN), this.#screen.rows, this.#cell)
+  }
+
+  fitFull(view: View, cells: Cells): void {
+    if (view.place === 'full') {
+      this.#resize(view, cells)
+    }
+  }
+
+  #resize(view: View, cells: Cells): void {
+    const { sent } = view
+    if (sent?.cols === cells.cols && sent.rows === cells.rows && sent.place === view.place) {
+      return
+    }
+    view.sent = { ...cells, place: view.place }
+    this.input(view, { op: 'resize', ...cells })
+  }
+
+  async openFull(view: View, cells: Cells): Promise<void> {
+    view.place = 'full'
+    // Charts and pages fill the stage; for images and SVGs it's a limit until the renderer replies.
+    view.cells.full = keepsOwnSize(view.kind) ? undefined : cells
+    if (view.open) {
+      this.#resize(view, cells)
+      this.#nudge(view)
+    } else {
+      view.cells.full ??= cells
+      await this.run(view)
+    }
+  }
+
+  closeFull(view: View): void {
+    // A page waits for its dialog or menu to be answered, and its scripts stop until then.
+    if (view.dialog !== undefined) {
+      this.input(view, { op: 'dialog', accept: false })
+    }
+    if (view.menu !== undefined) {
+      this.input(view, { op: 'menu' })
+    }
+    view.place = 'inline'
+    view.cells.full = undefined
+    view.hover = view.dialog = view.menu = undefined
+    this.#screen.remove(view.images.full)
+    if (view.open) {
+      this.#resize(view, this.#wantInline(view))
+      this.#nudge(view)
+    }
+  }
+
+  #nudge(view: View): void {
+    this.input(view, { op: 'activity', activity: activityOf(view) })
+    this.input(view, { op: 'refresh' })
+    this.input(view, { op: 'credit' })
+  }
+
+  // ── Pictures ───────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Makes sure the terminal has the inline picture. Safe to call on every render: it does work only
+   * the first time, and after pi switches between its regular and fullscreen modes.
+   */
+  ensureDrawn(view: View): void {
+    const { surface } = this.#screen
+    if (surface === '' || view.drawnOn === surface || view.cells.inline === undefined) {
+      return
+    }
+    view.drawnOn = surface
+    if (view.open) {
+      this.#nudge(view)
+    } else {
+      void this.drawPoster(view)
+    }
+  }
+
+  /** Draws the last picture the renderer saved to disk. */
+  async drawPoster(view: View): Promise<void> {
+    const cells = view.cells.inline
+    const png = await this.poster(view)
+    if (cells === undefined) {
+      return
+    }
+    if (png === undefined) {
+      // Pruned, or never written: show the card without an empty box.
+      view.cells.inline = undefined
+      this.#screen.redraw()
+    } else if (!view.open) {
+      this.#screen.draw(view.images.inline, cells, { png })
+    }
+  }
+
+  async poster(view: View): Promise<string | undefined> {
+    const cells = view.cells.inline
+    if (cells === undefined) {
+      return undefined
+    }
+    const file = join(this.#options.cacheDirectory, `${view.id}-${cells.cols}x${cells.rows}.png`)
+    return readFile(file, 'base64').catch(() => undefined)
+  }
+
+  // ── Renderer events ────────────────────────────────────────────────────────────────────────
+
+  #onEvent(event: RendererEvent): void {
+    if (typeof event.view !== 'string') {
+      if (event.event === 'cell') {
+        this.#setCell(event.cell)
+      } else if (event.event === 'ladybird') {
+        this.engine = { ok: event.ok === true, message: text(event.message) }
+      }
+      return
+    }
+    const view = this.#views.get(event.view)
+    if (view === undefined) {
+      return
+    }
+    switch (event.event) {
+      case 'layout': {
+        // A reply to an older size can arrive late; applying it would misplace the picture.
+        const asked = event.asked as Cells | undefined
+        if (view.sent !== undefined && asked?.cols === view.sent.cols && asked.rows === view.sent.rows) {
+          view.cells[view.sent.place] = { cols: Number(event.cols), rows: Number(event.rows) }
+        }
+        view.natural = (event.natural as View['natural']) ?? view.natural
+        break
+      }
+      case 'frame':
+        void this.#onFrame(view, event)
+        return
+      case 'loaded':
+        view.status = 'live'
+        break
+      case 'settled':
+        view.settled = true
+        wake(view)
+        break
+      case 'page':
+        for (const key of ['title', 'url', 'loading', 'back', 'forward', 'zoom'] as const) {
+          if (event[key] !== undefined && event[key] !== null) {
+            Object.assign(view.page, { [key]: event[key] })
+          }
+        }
+        break
+      case 'poster':
+        view.posters += 1
+        break
+      case 'hover':
+        view.hover = text(event.link) ?? text(event.tooltip)
+        break
+      case 'notice':
+        view.hover = text(event.text)
+        break
+      case 'console':
+        if (event.level === 'error') {
+          view.errorCount += 1
+          view.errors = [...view.errors, String(event.text).slice(0, 2000)].slice(-MAX_ERRORS)
+        }
+        return
+      case 'dialog':
+        view.dialog = {
+          kind: event.kind === 'confirm' || event.kind === 'prompt' ? event.kind : 'alert',
+          message: String(event.message ?? ''),
+          answer: text(event.default) ?? '',
+        }
+        break
+      case 'menu':
+        view.menu = (event.items as MenuItem[] | undefined)?.filter(item => item.enabled)
+        break
+      case 'clipboard':
+        // Only the page the user is working in may set the clipboard.
+        if (view.place === 'full' && text(event.text)) {
+          this.#options.copy(String(event.text))
+        }
+        return
+      case 'snapshot':
+        this.#snapshots.get(Number(event.request))?.(text(event.png))
+        return
+      case 'error':
+        if (event.fatal === true) {
+          view.failure = String(event.message)
+          view.status = 'failed'
+          view.open = false
+          // The renderer keeps a failed view's browser running until told otherwise.
+          this.renderer.send({ op: 'freeze', view: view.id })
+          wake(view)
+        }
+        break
+      default:
+        return
+    }
+    this.#screen.redraw()
+  }
+
+  async #onFrame(view: View, event: RendererEvent): Promise<void> {
+    const cells = { cols: Number(event.cols), rows: Number(event.rows) }
+    const place = view.sent?.place ?? 'inline'
+    const expected = view.cells[place]
+    const ack = (shown: boolean, credit: boolean) =>
+      this.renderer.send({ op: 'ack', view: view.id, frame: event.frame, shown, credit })
+    if (!this.#screen.canDraw) {
+      // Keep the first frame; snapshots don't need more.
+      ack(true, false)
+      return
+    }
+    const fits = place === view.place && expected?.cols === cells.cols && expected.rows === cells.rows
+    const pixels: Pixels =
+      typeof event.png === 'string'
+        ? { png: event.png }
+        : {
+            shm: String(event.shm),
+            format: event.format === 'rgba' ? 'rgba' : 'rgb',
+            width: Number(event.width),
+            height: Number(event.height),
+          }
+    if (!view.open || !fits || !this.#screen.draw(view.images[place], cells, pixels)) {
+      // Refusing a frame makes the renderer free its shared memory. Ask again once sizes have settled.
+      ack(false, false)
+      setTimeout(() => {
+        if (view.open) {
+          this.renderer.send({ op: 'credit', view: view.id })
+        }
+      }, RETRY_MS).unref()
+      return
+    }
+    await this.#screen.drained()
+    ack(true, true)
+  }
+
+  #onDown(why: string): void {
+    for (const view of this.#views.values()) {
+      if (view.open) {
+        view.open = false
+        view.status = view.settled ? 'still' : 'failed'
+        view.failure = view.settled ? undefined : why
+        view.dialog = view.menu = undefined
+        view.hover = why
+      }
+      wake(view)
+    }
+    for (const finish of [...this.#snapshots.values()]) {
+      finish(undefined)
+    }
+    this.#screen.redraw()
+  }
+
+  #setCell(cell: unknown): void {
+    const { width, height } = (cell ?? {}) as { width?: number; height?: number }
+    if (width !== undefined && height !== undefined && width > 0 && height > 0) {
+      this.#cell = { width, height }
+    }
+  }
+
+  // ── Limits ─────────────────────────────────────────────────────────────────────────────────
+
+  #limitLive(): void {
+    // Images are decoded once and cost nothing to keep; everything else holds a browser process.
+    const live = this.list().filter(view => view.open && view.kind !== 'image')
+    const oldestFirst = live.reverse().filter(view => view.busy === 0 && view.place === 'inline')
+    for (const view of oldestFirst.slice(0, Math.max(0, live.length - this.#options.liveViews))) {
+      this.freeze(view)
+    }
+  }
+
+  /** Freezes views nobody has touched for a while. */
+  sweep(now = Date.now()): void {
+    const oldest = now - this.#options.idleMinutes * 60_000
+    for (const view of this.#views.values()) {
+      // A dev server or a feed can change long after anyone touched it.
+      const watching = view.kind === 'page' || view.spec.feed !== undefined
+      if (view.open && !watching && view.busy === 0 && view.place === 'inline' && view.usedAt < oldest) {
+        this.freeze(view)
+      }
+    }
+  }
+}
+
+/** Settles with `work`, or rejects as soon as `signal` aborts. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) {
+    return work
+  }
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new Error('Cancelled.'))
+    if (signal.aborted) {
+      abort()
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+
+function activityOf(view: View): 'focused' | 'visible' {
+  return view.place === 'full' ? 'focused' : 'visible'
+}
+
+function wake(view: View): void {
+  for (const waiter of [...view.waiters]) {
+    waiter()
+  }
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
+}

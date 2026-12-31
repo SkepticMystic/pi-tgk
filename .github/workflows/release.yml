@@ -1,0 +1,23 @@
+# Publishes the version in package.json, using npm trusted publishing (no token).
+# Set it up on npmjs.com under the package's settings: this repository, release.yml, environment "npm".
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm publish
+      - run: gh release create "v$(node -p 'require("./package.json").version')" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

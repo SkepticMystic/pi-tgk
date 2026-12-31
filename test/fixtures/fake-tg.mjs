@@ -1,0 +1,76 @@
+#!/usr/bin/env node
+// Stands in for `tg serve`: the same handshake and events, with a 1×1 PNG for every frame.
+import { appendFileSync, writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
+const cache = process.argv[process.argv.indexOf('--cache') + 1]
+const say = event => process.stdout.write(`${JSON.stringify(event)}\n`)
+if (process.argv.includes('--help')) {
+  console.log('Usage: tg serve [--cache=DIR]\nReads JSONL')
+  process.exit()
+}
+if (process.env.FAKE_TG === 'broken') {
+  console.error('Error: no GPU today')
+  process.exit(1)
+}
+say({
+  event: 'hello',
+  protocol: process.env.FAKE_TG === 'old' ? '1.1' : '1.3',
+  version: '0.2.0',
+  cell: { width: 10, height: 20 },
+  ratio: 1,
+})
+say({ event: 'ladybird', ok: true })
+// Charts can ask for bad behavior: {"fake": "late-layout" | "wrong-frame" | "slow" | "fatal"}.
+const refused = new Map()
+const frames = new Map()
+const frame = (view, { cols, rows }) => {
+  const number = (frames.get(view) ?? 0) + 1
+  frames.set(view, number)
+  say({ event: 'frame', view, frame: number, png: PNG, width: 1, height: 1, cols, rows })
+}
+createInterface({ input: process.stdin })
+  .on('line', line => {
+    const request = JSON.parse(line)
+    const { op, view } = request
+    if (process.env.FAKE_TG_LOG) appendFileSync(process.env.FAKE_TG_LOG, `${line}\n`)
+    if (op === 'open' || op === 'resize') {
+      if (request.spec?.url === 'crash') process.exit(3)
+      if (request.spec?.image?.endsWith('missing.png')) {
+        say({ event: 'error', view, fatal: true, cause: 'load', message: 'No such file' })
+        return
+      }
+      const size = { cols: request.cols, rows: request.rows }
+      const fake = request.spec?.chart?.fake
+      if (fake === 'fatal') {
+        say({ event: 'error', view, fatal: true, cause: 'content', message: 'bad \x1b[2Joption' })
+        return
+      }
+      if (fake === 'wrong-frame') {
+        refused.set(view, size)
+        say({ event: 'layout', view, ...size, asked: size })
+        frame(view, { cols: size.cols + 1, rows: size.rows })
+        return
+      }
+      say({ event: 'layout', view, kind: 'chart', ...size, asked: size })
+      if (fake === 'late-layout') say({ event: 'layout', view, cols: 5, rows: 5, asked: { cols: 5, rows: 5 } })
+      if (op === 'open') say({ event: 'loaded', view })
+      frame(view, size)
+      if (request.spec?.html?.includes('throw')) say({ event: 'console', view, level: 'error', text: 'boom \x1b[31m' })
+      writeFileSync(`${cache}/${view}-${size.cols}x${size.rows}.png`, Buffer.from(PNG, 'base64'))
+      say({ event: 'poster', view, file: '', generation: 1, ...size })
+      if (op === 'open' && fake !== 'slow') say({ event: 'settled', view })
+    } else if (op === 'update' || op === 'navigate' || op === 'reload') {
+      say({ event: 'settled', view })
+    } else if (op === 'credit' && refused.has(view)) {
+      frame(view, refused.get(view))
+      refused.delete(view)
+      say({ event: 'settled', view })
+    } else if (op === 'activity' && request.activity === 'focused') {
+      say({ event: 'dialog', view, kind: 'prompt', message: 'Name?\x1b[2J', default: '\x1b]52;c;eA==\x07me' })
+    } else if (op === 'snapshot') {
+      say({ event: 'snapshot', view, request: request.request, png: PNG, width: 1, height: 1 })
+    }
+  })
+  .on('close', () => process.exit(0))

@@ -1,0 +1,247 @@
+// Validates what to show and works out how big it should be.
+//
+// The function-in-JSON check and the sizing rules follow tgk-claude (MIT); see THIRD_PARTY_NOTICES.md.
+
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import { type Cells, MAX_CELLS } from './kitty.ts'
+
+export type ViewKind = 'chart' | 'page' | 'html' | 'svg' | 'image'
+
+/** Exactly one of chart, url, html, svg or image. Sent to the renderer as is. */
+export type Spec = {
+  chart?: Record<string, unknown> | string
+  feed?: string
+  url?: string
+  html?: string
+  svg?: string
+  image?: string
+  zoom?: number
+}
+
+export type Wanted = { spec: Spec; kind: ViewKind; title?: string; height?: number }
+
+export type ShowInput = Spec & { title?: string; height?: number; look?: boolean }
+
+const SOURCES = ['chart', 'url', 'html', 'svg', 'image'] as const
+
+export const KIND_NAMES: Record<ViewKind, string> = {
+  chart: 'Chart',
+  page: 'Page',
+  html: 'HTML',
+  svg: 'SVG',
+  image: 'Image',
+}
+
+/** Images and SVGs show at their natural size; charts and pages fill the space they're given. */
+export function keepsOwnSize(kind: ViewKind): boolean {
+  return kind === 'image' || kind === 'svg'
+}
+
+export function isPage(kind: ViewKind): boolean {
+  return kind === 'page' || kind === 'html'
+}
+
+/** Checks tool input and resolves its paths. Throws an error the model can act on. */
+export function wantedFrom(input: ShowInput, cwd: string): Wanted {
+  const given = SOURCES.filter(key => input[key] !== undefined && input[key] !== null)
+  const source = given[0]
+  if (source === undefined || given.length > 1) {
+    throw new Error(
+      source === undefined
+        ? 'Provide one thing to show: chart, url, html, svg, or image.'
+        : `Provide only one thing to show, not ${given.join(' and ')}.`,
+    )
+  }
+  const height = input.height
+  const title = input.title?.trim() || undefined
+  if (source === 'chart') {
+    const chart = typeof input.chart === 'string' ? chartFrom(input.chart) : input.chart
+    if (chart === undefined || chart === '' || Array.isArray(chart)) {
+      throw new Error('chart must be an ECharts option object, or JavaScript that assigns `option`.')
+    }
+    if (typeof chart === 'object') {
+      rejectFunctionText(chart, 'chart', 'pass the whole chart as a JavaScript string that assigns `option`')
+    }
+    const feed = input.feed?.trim() ? localPath(input.feed, cwd) : undefined
+    return { spec: { chart, ...(feed === undefined ? {} : { feed }) }, kind: 'chart', title: title ?? chartTitle(chart), height }
+  }
+  const value = input[source]
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`${source} must be a non-empty string.`)
+  }
+  if (source === 'image') {
+    const image = localPath(value, cwd)
+    return { spec: { image }, kind: /\.svg$/i.test(image) ? 'svg' : 'image', title: title ?? baseName(image), height }
+  }
+  if (source === 'svg') {
+    return { spec: { svg: value }, kind: 'svg', title: title ?? markupTitle(value), height }
+  }
+  const zoom = input.zoom === undefined ? {} : { zoom: input.zoom }
+  if (source === 'html') {
+    return { spec: { html: value, ...zoom }, kind: 'html', title: title ?? markupTitle(value), height }
+  }
+  const url = pageAddress(value.trim(), cwd)
+  return { spec: { url, ...zoom }, kind: 'page', title: title ?? (hostOf(url) || baseName(url)), height }
+}
+
+/** What `/tgk <argument>` shows: an address, an image, an HTML file, or a chart file. */
+export function wantedFromArgument(argument: string, cwd: string, readText: (path: string) => string): Wanted {
+  const extension = /\.([a-z0-9]+)$/i.exec(argument)?.[1]?.toLowerCase() ?? ''
+  if (!hasScheme(argument)) {
+    if (extension === 'json' || extension === 'js') {
+      const path = localPath(argument, cwd)
+      return wantedFrom({ chart: readText(path), title: baseName(path) }, cwd)
+    }
+    if (IMAGES.has(extension)) {
+      return wantedFrom({ image: argument }, cwd)
+    }
+  }
+  return wantedFrom({ url: argument }, cwd)
+}
+
+const IMAGES = new Set('png apng jpg jpeg jfif gif webp avif heic heif bmp ico tif tiff jxl qoi tga svg'.split(' '))
+
+/** Resolves a path as the user or model wrote it: `~`, a leading `@`, or relative to `cwd`. */
+export function localPath(raw: string, cwd: string): string {
+  const path = raw.trim().replace(/^@/, '')
+  if (path === '~' || path.startsWith('~/')) {
+    return join(homedir(), path.slice(1))
+  }
+  return isAbsolute(path) ? path : resolve(cwd, path)
+}
+
+function hasScheme(text: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(text)
+}
+
+// The renderer accepts hostnames and paths alike, so only rewrite what is clearly a local file.
+function pageAddress(address: string, cwd: string): string {
+  const local = !hasScheme(address) && (/^(?:@|~\/|\.{0,2}\/)/.test(address) || /^[^:?#]+\.x?html?$/i.test(address))
+  return local ? localPath(address, cwd) : address
+}
+
+/** False when a page comes from this machine: a local file, localhost, or a loopback address. */
+export function isRemote(url: string): boolean {
+  if (isAbsolute(url) || url.startsWith('file:')) {
+    return false
+  }
+  let host: string
+  try {
+    host = new URL(hasScheme(url) ? url : `http://${url}`).hostname
+  } catch {
+    return true
+  }
+  return !(host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127(?:\.\d+){3}$/.test(host))
+}
+
+function hostOf(url: string): string {
+  return /^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i.exec(url)?.[1] ?? ''
+}
+
+function baseName(path: string): string {
+  return path.replace(/\/+$/, '').split('/').pop() || path
+}
+
+function chartFrom(text: string): Record<string, unknown> | string {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : text.trim()
+  } catch {
+    return text.trim()
+  }
+}
+
+function chartTitle(chart: Record<string, unknown> | string): string | undefined {
+  if (typeof chart === 'string') {
+    return undefined
+  }
+  const first = [chart.title].flat()[0] as { text?: unknown } | undefined
+  return typeof first?.text === 'string' ? first.text.trim() || undefined : undefined
+}
+
+function markupTitle(markup: string): string | undefined {
+  // Titles come first in both formats; a short prefix avoids scanning large documents.
+  return /<title[^>]*>([^<]{1,200})<\/title>/i.exec(markup.slice(0, 4096))?.[1]?.trim() || undefined
+}
+
+/**
+ * JSON can't hold functions. A model that writes `"formatter": "(v) => v + 'ms'"` gets a chart that
+ * looks fine and breaks on hover, so catch it before rendering.
+ */
+export function rejectFunctionText(value: unknown, root: string, instead: string): void {
+  const path = functionAt(value, '')
+  if (path !== undefined) {
+    throw new Error(
+      `${root}${path} is a JavaScript function written as a JSON string, which ECharts can't call. ` +
+        `Use a string template such as "{b}: {c}", or ${instead}.`,
+    )
+  }
+}
+
+const FUNCTION = /^\s*(?:async\s+)?(?:function\s*[\w$]*\s*\([^)]*\)\s*\{|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/
+const CALLBACKS = new Set([
+  'formatter',
+  'valueFormatter',
+  'renderItem',
+  'color',
+  'symbol',
+  'symbolSize',
+  'symbolRotate',
+  'symbolOffset',
+  'position',
+  'sort',
+  'interval',
+  'min',
+  'max',
+  'labelLayout',
+  'animationDelay',
+  'animationDuration',
+  'animationDelayUpdate',
+  'animationDurationUpdate',
+])
+
+function functionAt(value: unknown, key: string): string | undefined {
+  if (typeof value === 'string') {
+    // Elsewhere, text such as "React => Vue" is a legitimate label.
+    return CALLBACKS.has(key) && FUNCTION.test(value) ? '' : undefined
+  }
+  if (typeof value !== 'object' || value === null) {
+    return undefined
+  }
+  for (const name in value) {
+    const found = functionAt((value as Record<string, unknown>)[name], Array.isArray(value) ? key : name)
+    if (found !== undefined) {
+      return `${Array.isArray(value) ? `[${name}]` : `.${name}`}${found}`
+    }
+  }
+  return undefined
+}
+
+const MIN_ROWS = 6
+const ROWS_KEPT = 9
+const MOST_OF_SCREEN = 0.72
+// Height as a share of width, in pixels.
+const ASPECT = { chart: 0.38, page: 0.5, html: 0.5 } as const
+
+/** The box to ask for in the transcript. Images and SVGs treat it as a maximum. */
+export function inlineCells(wanted: Wanted, width: number, screenRows: number, cell: { width: number; height: number }): Cells {
+  const cols = Math.min(width, MAX_CELLS)
+  if (wanted.height !== undefined) {
+    return { cols, rows: clamp(Math.round(wanted.height), 2, Math.max(2, screenRows - 4)) }
+  }
+  const most = Math.max(MIN_ROWS, Math.min(screenRows - ROWS_KEPT, Math.round(screenRows * MOST_OF_SCREEN)))
+  if (wanted.kind === 'image' || wanted.kind === 'svg') {
+    return { cols, rows: most }
+  }
+  return { cols, rows: clamp(Math.round((cols * cell.width * ASPECT[wanted.kind]) / cell.height), MIN_ROWS, most) }
+}
+
+function clamp(value: number, low: number, high: number): number {
+  return Math.min(high, Math.max(low, value))
+}
+
+/** Titles, messages and errors come from pages, so they must not reach the terminal as escape sequences. */
+export function printable(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ')
+}

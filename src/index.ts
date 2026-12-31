@@ -1,0 +1,412 @@
+// pi-tgk: live charts, web pages, SVGs and images in the pi transcript, drawn by Terminal Graphics Kit.
+
+import { mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  copyToClipboard,
+  type ExtensionAPI,
+  type ExtensionContext,
+  getAgentDir,
+  type Theme,
+} from '@earendil-works/pi-coding-agent'
+import { Container, type KeyId, Text } from '@earendil-works/pi-tui'
+import { Value } from 'typebox/value'
+import { Card } from './card.ts'
+import { configPath, loadConfig } from './config.ts'
+import { FullScreen } from './fullscreen.ts'
+import { type Found, findTg, prune } from './install.ts'
+import { transmit } from './kitty.ts'
+import { detectGraphics, Screen } from './screen.ts'
+import { KIND_NAMES, printable, type ShowInput, type Wanted, wantedFrom, wantedFromArgument } from './specs.ts'
+import { attachLooks, type Details, type Host, SHOW, show, showParameters, UPDATE, update, updateParameters } from './tools.ts'
+import { type View, Views } from './views.ts'
+
+const KEEP_DAYS = 30
+const ENTRY = 'tgk-view'
+// Pictures to send again when pi leaves its fullscreen mode and prints the transcript.
+const REPLAYED = 8
+
+type Entry = { wanted: Wanted; details: Details }
+
+export default function tgk(pi: ExtensionAPI): void {
+  const home = join(getAgentDir(), 'tgk')
+  const cacheDirectory = join(home, 'posters')
+  const { config, problems } = loadConfig(getAgentDir())
+  const screen = new Screen()
+
+  let context: ExtensionContext | undefined
+  let background: string | null = config.background || null
+  let found: Found | undefined
+  let fullScreen: View | undefined
+
+  const views = new Views({
+    screen,
+    cacheDirectory,
+    liveViews: config.liveViews,
+    idleMinutes: config.idleMinutes,
+    copy: text => void copyToClipboard(text).catch(() => undefined),
+    theme: () => ({ scheme: context?.mode === 'tui' ? (context.ui.theme.appearance ?? null) : null, background }),
+    locate: async signal => {
+      mkdirSync(cacheDirectory, { recursive: true, mode: 0o700 })
+      try {
+        found = await findTg({
+          tgPath: config.tgPath,
+          install: config.install,
+          home: join(home, 'releases'),
+          signal,
+          onProgress: message => {
+            context?.ui.setStatus('tgk', message)
+            for (const listener of host.progress) {
+              listener(message)
+            }
+          },
+        })
+        return found.path
+      } finally {
+        context?.ui.setStatus('tgk', undefined)
+      }
+    },
+  })
+
+  const host: Host = {
+    views,
+    cacheDirectory,
+    confirm: config.confirm,
+    approved: false,
+    canDraw: () => screen.canDraw,
+    progress: new Set(),
+  }
+
+  const open = async (view: View): Promise<void> => {
+    if (context?.mode !== 'tui' || fullScreen !== undefined) {
+      return
+    }
+    if (!screen.canDraw) {
+      context.ui.notify(`Can't show live views here: ${screen.graphics.terminal}, ${screen.graphics.reason}.`, 'warning')
+      return
+    }
+    fullScreen = view
+    try {
+      await context.ui.custom<void>(
+        (_tui, theme, _keys, done) => {
+          const component = new FullScreen({ view, views, screen, theme, close: () => done() })
+          views.openFull(view, FullScreen.stage(screen)).catch((error: Error) => {
+            view.status = 'failed'
+            view.failure = error.message
+            screen.redraw()
+          })
+          return component
+        },
+        { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left', margin: 0 } },
+      )
+    } finally {
+      fullScreen = undefined
+      screen.redraw()
+    }
+  }
+
+  const cardFor = (view: View, theme: Theme, last: unknown): Card => {
+    const options = { view, views, screen, theme, shortcut: config.shortcut, onOpen: (one: View) => void open(one) }
+    if (last instanceof Card && last.options.view === view) {
+      last.options = options
+      last.invalidate()
+      return last
+    }
+    return new Card(options)
+  }
+
+  // ── Tools ──────────────────────────────────────────────────────────────────────────────────
+
+  pi.registerTool({
+    name: SHOW,
+    label: 'Show',
+    description:
+      "Show a live, interactive chart, web page, HTML document, SVG, or image in the user's terminal. Pass exactly one of chart, url, html, svg, or image. " +
+      'Charts are themed to match the terminal, so leave backgroundColor unset; give them a title, tooltip, and labeled axes, and put legends at the bottom. ' +
+      'Returns a view id for tgk_update, plus any errors from the chart or page.',
+    promptSnippet: 'Show a live chart, web page, HTML, SVG, or image in the terminal',
+    promptGuidelines: [
+      `Use ${SHOW} when a picture explains data, a layout, or a structure faster than text, then say what to notice in a sentence instead of repeating the data.`,
+      `Use ${UPDATE} to change a view you already showed with ${SHOW}, instead of showing a near-duplicate.`,
+    ],
+    parameters: showParameters,
+    renderShell: 'self',
+    execute: (_id, params, signal, onUpdate, ctx) => show(host, params as ShowInput, signal, onUpdate, ctx),
+    // The card has its own title line, and it needs the view id that only the result has.
+    renderCall: (_args, theme, { executionStarted, isPartial, expanded, args }) => {
+      const parts = new Container()
+      if (!executionStarted && isPartial) {
+        parts.addChild(new Text(theme.fg('dim', '◆ preparing a view…'), 1, 0))
+      }
+      if (expanded) {
+        parts.addChild(new Text(theme.fg('muted', printableJson(args)), 1, 0))
+      }
+      return parts
+    },
+    renderResult: (result, _options, theme, { args, cwd, isError, lastComponent }) => {
+      const details = result.details as Details | undefined
+      if (isError || details?.view === undefined) {
+        return new Text(theme.fg('error', `✗ ${printableLines(textOf(result.content))}`), 1, 0)
+      }
+      if (details.progress !== undefined) {
+        return new Text(theme.fg('dim', `◆ ${printable(details.progress)}`), 1, 0)
+      }
+      let view = views.get(details.view)
+      if (view === undefined) {
+        try {
+          // The session holds the arguments as the model wrote them, before pi converted their types.
+          const input = Value.Convert(showParameters, structuredClone(args)) as ShowInput
+          view = views.restore(details.view, wantedFrom(input, cwd), details.cells)
+        } catch {
+          return new Text(theme.fg('muted', printableLines(textOf(result.content))), 1, 0)
+        }
+      }
+      return cardFor(view, theme, lastComponent)
+    },
+  })
+
+  pi.registerTool({
+    name: UPDATE,
+    label: 'Update view',
+    description:
+      'Change a view shown by tgk_show: merge an ECharts option, append points to a series, send a page to a new URL, or reload it. Returns any errors. ' +
+      'Set look to see the result.',
+    promptSnippet: 'Update a chart or page shown with tgk_show',
+    parameters: updateParameters,
+    renderShell: 'self',
+    // Updates to one view must apply in the order they were made.
+    executionMode: 'sequential',
+    execute: (_id, params, signal, _onUpdate, ctx) => update(host, params, signal, ctx),
+    renderCall: (args, theme, { expanded }) => {
+      const what = args.option
+        ? 'option'
+        : args.append
+          ? 'new points'
+          : args.url
+            ? printable(String(args.url))
+            : args.reload
+              ? 'reload'
+              : ''
+      const line = `${theme.fg('accent', '◆')} ${theme.bold('Update')} ${theme.fg('muted', `${printable(String(args.view ?? ''))}${what === '' ? '' : ` · ${what}`}`)}`
+      return new Text(expanded ? `${line}\n${theme.fg('muted', printableJson(args))}` : line, 1, 0)
+    },
+    renderResult: (result, { expanded }, theme, { isError }) => {
+      const text = printableLines(textOf(result.content))
+      const failed = isError || text.includes('Errors reported')
+      return failed || expanded ? new Text(theme.fg(failed ? 'error' : 'muted', text), 1, 0) : new Container()
+    },
+  })
+
+  pi.on('context', async ({ messages }, ctx) => {
+    const sees = ctx.model?.input.includes('image') ?? false
+    return sees && (await attachLooks(messages as never)) ? { messages } : undefined
+  })
+
+  // ── /tgk ───────────────────────────────────────────────────────────────────────────────────
+
+  pi.registerEntryRenderer<Entry>(ENTRY, (entry, _options, theme) => {
+    const { wanted, details } = entry.data ?? {}
+    if (wanted === undefined || details?.view === undefined) {
+      return undefined
+    }
+    return cardFor(views.get(details.view) ?? views.restore(details.view, wanted, details.cells), theme, undefined)
+  })
+
+  pi.registerCommand('tgk', {
+    description: 'Show a file or URL, open a view full screen, or check the renderer',
+    getArgumentCompletions: prefix =>
+      [
+        { value: 'open', label: 'open', description: 'Open a view full screen' },
+        { value: 'status', label: 'status', description: 'Check the terminal and the renderer' },
+        { value: 'stop', label: 'stop', description: 'Freeze every view and stop the renderer' },
+      ].filter(item => item.value.startsWith(prefix) && item.value !== prefix),
+    handler: async (raw, ctx) => {
+      const argument = raw.trim()
+      try {
+        if (argument === '' || argument === 'status') {
+          ctx.ui.notify(printableLines(await status(ctx)), 'info')
+        } else if (argument === 'stop') {
+          await views.stop()
+          screen.redraw()
+          ctx.ui.notify('Stopped the tgk renderer. Open a view to start it again.', 'info')
+        } else if (argument === 'open') {
+          await pick(ctx)
+        } else {
+          await showArgument(argument, ctx)
+        }
+      } catch (error) {
+        ctx.ui.notify(printableLines((error as Error).message), 'error')
+      }
+    },
+  })
+
+  const showArgument = async (argument: string, ctx: ExtensionContext) => {
+    if (ctx.mode !== 'tui') {
+      throw new Error('/tgk shows files and pages only in interactive mode.')
+    }
+    const wanted = wantedFromArgument(argument, ctx.cwd, path => readFileSync(path, 'utf8'))
+    const view = views.create(wanted)
+    await views.using(view, async () => {
+      await views.run(view)
+      // The entry is saved once, so wait until the picture's size is known.
+      await views.settle(view, 8000)
+    })
+    if (view.failure !== undefined) {
+      throw new Error(view.failure)
+    }
+    pi.appendEntry<Entry>(ENTRY, { wanted, details: { view: view.id, cells: view.cells.inline } })
+  }
+
+  const pick = async (ctx: ExtensionContext) => {
+    const all = views.list()
+    if (all.length === 0) {
+      ctx.ui.notify('There are no views in this session yet.', 'info')
+      return
+    }
+    if (all.length === 1) {
+      await open(all[0]!)
+      return
+    }
+    const labels = all.map(
+      view => `${KIND_NAMES[view.kind]} · ${printable(view.title ?? view.page.title ?? 'untitled')} (${view.id})`,
+    )
+    const choice = await ctx.ui.select('Open full screen', labels)
+    const view = choice === undefined ? undefined : all[labels.indexOf(choice)]
+    if (view !== undefined) {
+      await open(view)
+    }
+  }
+
+  const status = async (ctx: ExtensionContext): Promise<string> => {
+    let renderer: string
+    try {
+      await views.renderer.start()
+      renderer = `tgk ${views.renderer.version} from ${found?.from === 'download' ? 'its own download' : found?.from === 'PATH' ? 'PATH' : 'the tgPath setting'} (${found?.path})`
+    } catch (error) {
+      renderer = `not running: ${(error as Error).message}`
+    }
+    const { terminal, mode, reason } = screen.graphics
+    const all = views.list()
+    const draws =
+      ctx.mode !== 'tui'
+        ? 'not interactive'
+        : mode === 'none'
+          ? `no live views (${reason})`
+          : `live views over ${mode === 'shm' ? 'shared memory' : 'inline PNG'} (${reason})`
+    return [
+      `Renderer: ${renderer}`,
+      ...(views.engine?.ok === false ? [`Browser engine: unavailable, so only images work. ${views.engine.message ?? ''}`] : []),
+      `Terminal: ${terminal}, ${draws}`,
+      `Views: ${all.length}, ${all.filter(view => view.open).length} live`,
+      `Settings: ${configPath(getAgentDir())}`,
+      ...problems.map(problem => `  ! ${problem}`),
+      'Usage: /tgk <file or URL> · /tgk open · /tgk stop',
+    ].join('\n')
+  }
+
+  if (config.shortcut !== '') {
+    pi.registerShortcut(config.shortcut as KeyId, {
+      description: 'Open the latest tgk view full screen',
+      handler: ctx => {
+        const latest = views.list()[0]
+        if (latest === undefined) {
+          ctx.ui.notify('There are no views in this session yet.', 'info')
+          return
+        }
+        return open(latest)
+      },
+    })
+  }
+
+  let sent = ''
+  const sendTheme = () => {
+    const now = JSON.stringify([context?.ui.theme.appearance, background])
+    if (now !== sent) {
+      sent = now
+      views.sendTheme()
+    }
+  }
+  let matching: NodeJS.Timeout | undefined
+  // pi invalidates everything for many reasons, so look again only once things are quiet. The
+  // background has to be asked for each time: it decides whether charts are light or dark.
+  const matchTheme = () => {
+    clearTimeout(matching)
+    matching = setTimeout(() => {
+      if (config.background !== '' || screen.tui === undefined) {
+        sendTheme()
+        return
+      }
+      screen.tui.queryTerminalColors({ timeoutMs: 1000 }).then(colors => {
+        if (colors.background !== undefined) {
+          const { r, g, b } = colors.background
+          background = `#${[r, g, b].map(part => part.toString(16).padStart(2, '0')).join('')}`
+        }
+        sendTheme()
+      }, sendTheme)
+    }, 100).unref()
+  }
+
+  // ── Session ────────────────────────────────────────────────────────────────────────────────
+
+  pi.on('session_start', async (_event, ctx) => {
+    context = ctx
+    void prune(join(cacheDirectory, 'looks'), KEEP_DAYS)
+    if (ctx.mode !== 'tui') {
+      return
+    }
+    if (problems.length > 0) {
+      ctx.ui.notify(`${configPath(getAgentDir())}: ${problems.join('; ')}`, 'warning')
+    }
+    screen.graphics = await detectGraphics(config)
+    // An empty widget is the supported way to reach the terminal that pi draws on.
+    ctx.ui.setWidget('tgk', tui => {
+      screen.attach(tui)
+      return { render: () => [], invalidate: matchTheme }
+    })
+    // Later theme changes arrive through the widget's invalidate().
+    matchTheme()
+    screen.redraw()
+  })
+
+  pi.on('session_shutdown', async ({ reason }) => {
+    // By now pi has left its fullscreen mode, if it was in it, so its mode can't tell us.
+    const replay = reason === 'quit' && context?.mode === 'tui' && screen.canDraw
+    // Give the renderer a moment to save its last pictures, but don't make quitting feel slow.
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 500)
+      void views.stop().then(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+    if (replay) {
+      // On quitting fullscreen mode, pi prints the transcript to the normal screen, which has none of the pictures.
+      for (const view of views.list().slice(0, REPLAYED)) {
+        const png = await views.poster(view)
+        if (png !== undefined && view.cells.inline !== undefined) {
+          process.stdout.write(transmit(view.images.inline, view.cells.inline, { png }, screen.graphics.tmux))
+        }
+      }
+    }
+    clearTimeout(matching)
+    screen.detach()
+    context = undefined
+  })
+}
+
+function textOf(content: ReadonlyArray<{ type: string; text?: string }>): string {
+  return content
+    .map(block => (block.type === 'text' ? (block.text ?? '') : ''))
+    .join('\n')
+    .trim()
+}
+
+function printableLines(text: string): string {
+  return text.split('\n').map(printable).join('\n')
+}
+
+function printableJson(value: unknown): string {
+  const lines = JSON.stringify(value, null, 2)?.split('\n') ?? []
+  const shown = lines.slice(0, 60).map(line => printable(line.length > 400 ? `${line.slice(0, 400)}…` : line))
+  return [...shown, ...(lines.length > 60 ? [`… ${lines.length - 60} more lines`] : [])].join('\n')
+}
