@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.1] - 2026-12-31
 
 - `Ctrl+C` copies the selected text on a full-screen page instead of closing it. Press `Esc` to close. On macOS, `Ctrl+C` still closes it.
 - Cards say how many errors a chart or page has reported.
