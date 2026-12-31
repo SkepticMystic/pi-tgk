@@ -16,7 +16,11 @@ let close: (() => Promise<void>) | undefined
 afterEach(async () => {
   await close?.()
   close = undefined
-  process.env = { ...saved }
+  // Restore in place: on Node 24, child processes don't see changes made to a replaced process.env.
+  for (const name of Object.keys(process.env)) {
+    if (!Object.hasOwn(saved, name)) delete process.env[name]
+  }
+  Object.assign(process.env, saved)
 })
 
 async function load({ mode = 'fullscreen', config = {}, term = 'ghostty' } = {}) {
