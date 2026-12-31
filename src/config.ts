@@ -32,7 +32,7 @@ export const DEFAULTS: Config = {
   graphics: "auto",
   transport: "auto",
   liveViews: 6,
-  idleMinutes: 10,
+  idleMinutes: 2,
   motion: true,
   background: "",
   confirm: "remote",

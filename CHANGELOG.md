@@ -5,6 +5,7 @@
 - The first picture of a session comes sooner: the renderer starts while the model is still writing its call.
 - In pi's regular mode, moving the mouse over a full-screen view no longer makes pi draw the whole transcript for every movement.
 - On Linux, the renderer gives memory back after views freeze instead of holding on to it.
+- Views out of sight freeze after 2 minutes instead of 10, because a live chart takes about 130 MB. Set `idleMinutes` to change that.
 
 ## [0.1.4] - 2026-12-31
 

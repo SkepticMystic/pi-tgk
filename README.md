@@ -84,7 +84,7 @@ Optional, in `~/.pi/agent/tgk.json`. Run `/reload` after editing.
 | `graphics`    | `"auto"`       | `"on"` to try an unrecognized terminal, `"off"` for still pictures                                      |
 | `transport`   | `"auto"`       | `"shm"` (shared memory, local only) or `"png"`                                                          |
 | `liveViews`   | `6`            | How many views run at once. Older ones keep their last picture                                          |
-| `idleMinutes` | `10`           | When a view freezes after leaving the screen. Web pages and live feeds don't                            |
+| `idleMinutes` | `2`            | When a view freezes after leaving the screen. Web pages and live feeds don't                            |
 | `motion`      | `true`         | `false` stops charts from animating                                                                     |
 | `background`  | `""`           | Terminal background as `#rrggbb`, if detection is wrong                                                 |
 | `confirm`     | `"remote"`     | Ask before the model shows a URL on another machine. `"always"` asks for every view, `"never"` for none |
