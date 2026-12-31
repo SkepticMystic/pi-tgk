@@ -43,14 +43,21 @@ export type View = Wanted & {
     forward?: boolean;
     zoom?: number;
   };
+  /** An image's own size, and the size it has full screen. */
   natural?: { width: number; height: number };
+  shown?: { width: number; height: number };
+  /** Whether the inline picture is smaller than the image. Unknown until the renderer has laid it out. */
+  shrunk?: boolean;
   hover?: string;
   dialog?: Dialog;
   menu?: MenuItem[];
   errors: string[];
   errorCount: number;
-  /** The latest error from what the view shows now. */
+  /** The latest error from what the view shows now, and how many there were. */
   problem?: string;
+  problems: number;
+  /** `problems` when the view last settled. */
+  settledProblems: number;
   usedAt: number;
   /** The terminal surface that has the inline picture. */
   drawnOn?: string;
@@ -75,6 +82,8 @@ const RETRY_MS = 100;
 const SWEEP_MS = 30_000;
 const SETTLE_MS = 8000;
 const MAX_ERRORS = 12;
+/** Cards don't count further than this, so a page that fails on every frame doesn't keep redrawing them. */
+export const MAX_COUNTED = 99;
 const PNG_LIMIT = 2 * 1024 * 1024;
 // The transcript card is indented by one column on each side.
 export const CARD_MARGIN = 1;
@@ -163,6 +172,8 @@ export class Views {
       page: {},
       errors: [],
       errorCount: 0,
+      problems: 0,
+      settledProblems: 0,
       usedAt: Date.now(),
       posters: 0,
       busy: 0,
@@ -219,7 +230,8 @@ export class Views {
     view.open = true;
     view.status = "loading";
     view.failure = undefined;
-    view.hover = view.dialog = view.menu = view.problem = undefined;
+    view.hover = view.dialog = view.menu = undefined;
+    forgetProblems(view);
     view.settled = false;
     view.errors = [];
     view.errorCount = 0;
@@ -285,7 +297,7 @@ export class Views {
   /** Changes a chart, and remembers the change in case the renderer restarts. */
   updateChart(view: View, update: Record<string, unknown>): void {
     view.updates.push(update);
-    view.problem = undefined;
+    forgetProblems(view);
     this.input(view, { op: "update", update });
   }
 
@@ -424,6 +436,7 @@ export class Views {
     // Charts and pages fill the stage. For images and SVGs it's a limit, so one that is running has no size until
     // the renderer replies.
     view.cells.full = view.open && keepsOwnSize(view.kind) ? undefined : cells;
+    view.shown = undefined;
     for (const other of this.#views.values()) {
       if (other !== view) {
         this.#send(other, { op: "activity", activity: this.#activity(other) });
@@ -558,6 +571,11 @@ export class Views {
           asked.rows === view.sent.rows
         ) {
           view.cells[view.sent.place] = { cols: Number(event.cols), rows: Number(event.rows) };
+          if (view.sent.place === "full") {
+            view.shown = event.shown as View["shown"];
+          } else {
+            view.shrunk = event.shrunk as boolean | undefined;
+          }
         }
         view.natural = (event.natural as View["natural"]) ?? view.natural;
         break;
@@ -570,11 +588,12 @@ export class Views {
         break;
       case "settled":
         view.settled = true;
+        view.settledProblems = view.problems;
         wake(view);
         break;
       case "page":
         if (event.loading === true && !view.page.loading) {
-          view.problem = undefined;
+          forgetProblems(view);
         }
         for (const key of ["title", "url", "loading", "back", "forward", "zoom"] as const) {
           if (event[key] !== undefined && event[key] !== null) {
@@ -594,9 +613,10 @@ export class Views {
       case "console":
         if (event.level === "error") {
           view.errorCount += 1;
+          view.problems += 1;
           view.problem = String(event.text).slice(0, 2000);
           view.errors = [...view.errors, view.problem].slice(-MAX_ERRORS);
-          if (view.place === "full") {
+          if (view.place === "full" || view.problems <= MAX_COUNTED + 1) {
             break;
           }
         }
@@ -741,6 +761,11 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pr
     signal.addEventListener("abort", abort, { once: true });
     work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
+}
+
+function forgetProblems(view: View): void {
+  view.problem = undefined;
+  view.problems = 0;
 }
 
 function wake(view: View): void {

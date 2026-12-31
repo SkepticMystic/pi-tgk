@@ -550,6 +550,59 @@ test("a card keeps its title when a settled page changes its own", async () => {
   assert.equal(card.render(80)[0], before);
 });
 
+test("a card counts errors, holding the count in regular mode until the view settles again", async () => {
+  const { views, screen, tui, host } = setup();
+  const { details } = await show(
+    host,
+    { html: "<script>throw 1</script>" },
+    undefined,
+    undefined,
+    tuiContext,
+  );
+  const view = views.get(details.view!)!;
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  } as never;
+  const card = new Card({ view, views, screen, theme, shortcut: "", onOpen() {} });
+  const heading = (width = 80) => card.render(width)[0]!;
+  assert.match(heading(), /1 error · click to expand$/);
+  assert.match(heading(30), /1 error$/);
+  view.problems = 2;
+  assert.match(heading(), /2 errors · /);
+  tui.mode = "regular";
+  assert.match(heading(), /1 error · /);
+  tui.mode = "fullscreen";
+  view.problems = 500;
+  assert.match(heading(), /99\+ errors · /);
+  await update(host, { view: view.id, reload: true }, undefined, tuiContext);
+  assert.doesNotMatch(heading(), /error/);
+  tui.mode = "regular";
+  assert.doesNotMatch(heading(), /error/);
+});
+
+test("a card offers to expand an image only if it was scaled down", async () => {
+  const { views, screen, host } = setup();
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  } as never;
+  for (const [image, offered] of [
+    ["large.png", true],
+    ["small.png", false],
+  ] as const) {
+    const { details } = await show(host, { image }, undefined, undefined, tuiContext);
+    const view = views.get(details.view!)!;
+    const card = new Card({ view, views, screen, theme, shortcut: "", onOpen() {} });
+    assert.equal(card.render(80)[0]!.includes("click to expand"), offered, image);
+    await views.openFull(view, { cols: 100, rows: 38 });
+    await until(() => view.shown !== undefined);
+    assert.equal(view.shown!.width, offered ? 1000 : 50);
+    views.closeFull(view);
+    assert.equal(view.shrunk, offered);
+  }
+});
+
 test("running out of file descriptors is an error, not a crash", () => {
   const script = `
     import { openSync, writeSync } from 'node:fs'

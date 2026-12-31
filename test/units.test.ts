@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vite-plus/test";
+import { test, vi } from "vite-plus/test";
 import { pathToFileURL } from "node:url";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { getCellDimensions, setCellDimensions, visibleWidth } from "@earendil-works/pi-tui";
 import { browse } from "../src/browser.ts";
 import { DEFAULTS, loadConfig, parseConfig } from "../src/config.ts";
 import { DIACRITICS } from "../src/diacritics.ts";
@@ -337,8 +337,12 @@ test("keys translate for the renderer", () => {
   assert.equal(keyFrom("\x1b[E"), undefined);
 });
 
-function fullScreen(view: object) {
-  const sent: Array<Record<string, any>> = [];
+type Opened = { component: FullScreen; sent: Array<Record<string, any>> };
+
+function fullScreen(view: object, screen: object = {}) {
+  const sent: Opened["sent"] = [];
+  const written: string[] = [];
+  let closed = false;
   const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
   const all = {
     kind: "chart",
@@ -356,15 +360,107 @@ function fullScreen(view: object) {
       fitFull() {},
       closeFull() {},
     },
-    screen: { cols: 80, rows: 24, redraw() {}, write() {} },
+    screen: {
+      cols: 80,
+      rows: 24,
+      redraw() {},
+      write: (data: string) => written.push(data),
+      ...screen,
+    },
     theme,
-    close() {},
+    close() {
+      closed = true;
+    },
     browse: async (url: string) => `opened ${url}`,
   } as never);
   const footer = () => component.render(80).at(-1)!;
   footer();
-  return { view: all as Record<string, any>, component, sent, footer };
+  return {
+    view: all as Record<string, any>,
+    component,
+    sent,
+    footer,
+    written,
+    closed: () => closed,
+  };
 }
+
+test("Ctrl+C copies from a running page, and closes anything else", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const press = (view: object, on: string) => {
+    Object.defineProperty(process, "platform", { ...platform, value: on });
+    const { component, sent, closed } = fullScreen(view);
+    component.handleInput("\x03");
+    return closed() ? "closed" : sent.map(({ op, key, ctrl }) => [op, key, ctrl]);
+  };
+  try {
+    assert.deepEqual(press({ kind: "page", open: true }, "linux"), [["key", "c", true]]);
+    assert.deepEqual(press({ kind: "html", open: true }, "linux"), [["key", "c", true]]);
+    assert.equal(press({ kind: "page", open: false }, "linux"), "closed");
+    assert.equal(press({ kind: "chart", open: true }, "linux"), "closed");
+    assert.equal(press({ kind: "page", open: true }, "darwin"), "closed");
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
+test("the mouse is followed to the pixel where the terminal can", () => {
+  const before = getCellDimensions();
+  const ghostty = {
+    tui: { mode: "regular" },
+    graphics: { mode: "shm", tmux: false, terminal: "Ghostty", reason: "" },
+  };
+  const move = ({ component, sent }: Opened, x: number, y: number) => {
+    component.handleInput(`\x1b[<35;${x};${y}M`);
+    const last = sent.at(-1);
+    return last === undefined ? undefined : [last.kind, last.x, last.y];
+  };
+  const usesPixels = (screen: object) => {
+    const view = fullScreen({}, screen);
+    view.component.dispose();
+    return view.written.join("").includes("\x1b[?1016h");
+  };
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  try {
+    setCellDimensions({ widthPx: 9, heightPx: 18 });
+    assert.equal(usesPixels(ghostty), false, "the cell size isn't known");
+    setCellDimensions({ widthPx: 10, heightPx: 20 });
+    assert.equal(usesPixels({ ...ghostty, tui: { mode: "fullscreen" } }), false);
+    for (const change of [{ tmux: true }, { terminal: "iTerm2" }]) {
+      assert.equal(usesPixels({ ...ghostty, graphics: { ...ghostty.graphics, ...change } }), false);
+    }
+    const screen = { ...ghostty, cols: 80 };
+    const view = fullScreen({}, screen);
+    assert.ok(view.written.join("").includes("\x1b[?1016h"));
+    // The toolbar is the first row, 20 pixels high.
+    assert.equal(move(view, 26, 20), undefined);
+    assert.deepEqual(move(view, 26, 36), ["move", 2.5, 0.75]);
+    assert.deepEqual(move(view, 0, 36), ["move", 0, 0.75]);
+    // A new font size changes how many cells fit.
+    const asked = () => view.written.filter((data) => data === "\x1b[16t").length;
+    assert.equal(asked(), 1);
+    view.footer();
+    assert.equal(asked(), 1);
+    setCellDimensions({ widthPx: 20, heightPx: 40 });
+    assert.deepEqual(move(view, 51, 71), ["move", 2.5, 0.75]);
+    view.component.dispose();
+    assert.ok(stdout.mock.calls.some(([data]) => String(data).includes("\x1b[?1016l")));
+  } finally {
+    stdout.mockRestore();
+    setCellDimensions(before);
+  }
+});
+
+test("a scaled-down image says so", () => {
+  const image = { kind: "image", natural: { width: 3200, height: 1700 } };
+  const footer = (shown?: object) =>
+    fullScreen({ ...image, shown })
+      .footer()
+      .trim();
+  assert.equal(footer({ width: 1280, height: 680 }), "3200×1700 · shown at 40% · Esc to return");
+  assert.equal(footer({ width: 3200, height: 1700 }), "3200×1700 · Esc to return");
+  assert.equal(footer(), "3200×1700 · Esc to return");
+});
 
 test("a menu starts at its current value, and again when it is replaced", () => {
   const items = (selected: number) =>

@@ -46,13 +46,27 @@ Keep one idea per view, and add a sentence on what to notice instead of repeatin
 
 - Match the terminal with `var(--tgk-background)` and `var(--tgk-foreground)`. `prefers-color-scheme` works too.
 - Size to the viewport (`100%`, `100vh`), not to fixed pixels.
-- Libraries load from CDNs. The engine is Ladybird, not Chrome: ordinary HTML, CSS and JavaScript work, but WebGL may not.
+- Libraries load from CDNs. The engine is Ladybird, not Chrome: ordinary HTML, CSS, JavaScript and WebGL work, but Chrome-only features may not.
 - Mermaid's arrowheads don't draw. When direction matters, label the edges, or use an ECharts `graph` or `sankey` series.
 
 ## SVG
 
 - Always set a `viewBox`. SVGs show at their natural size and only ever shrink, so 13 to 16 units suits text.
 - Leave the background transparent and use `currentColor` for lines and labels, so they suit light and dark terminals.
+
+## Saving a PNG file
+
+When the user wants a file rather than a view, run `tg` from the shell. It needs no terminal:
+
+```bash
+tg=$(ls -t ${PI_CODING_AGENT_DIR:-~/.pi/agent}/tgk/releases/*/bin/tg | head -1)
+"$tg" chart --viewport 1280x720 -o chart.png option.json
+"$tg" show --viewport 1280x800 --full-page --wait '#ready' -o page.png http://localhost:3000
+```
+
+- `chart` takes the same JSON or JavaScript as `tgk_show`, from a file.
+- `show` takes a page, HTML file, SVG or image. `--full-page` captures the whole page instead of the first screen, and `--wait` takes `load`, `idle`, a number of seconds, or a CSS selector.
+- If there is no such file, the user has their own `tg`: `/tgk status` shows them where.
 
 ## Checking your work
 

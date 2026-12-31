@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+- `Ctrl+C` copies the selected text on a full-screen page instead of closing it. Press `Esc` to close. On macOS, `Ctrl+C` still closes it.
+- Cards say how many errors a chart or page has reported.
+- The mouse is followed to the pixel in full-screen views, in pi's regular mode in Ghostty and kitty.
+- Full-screen images say how far they were scaled down, and cards offer to expand an image only if it was.
+- The `tgk-visualize` skill explains how to save charts and pages as PNG files, and no longer advises against WebGL.
+
 ## [0.1.0] - 2026-12-31
 
 First version.

@@ -4,6 +4,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   decodePrintableKey,
+  getCellDimensions,
   isKeyRelease,
   parseKey,
   type TuiMouseEvent,
@@ -21,10 +22,16 @@ const PASTE = /^\x1b\[200~([\s\S]*?)(?:\x1b\[201~)?$/;
 const SGR_MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/;
 // In regular mode pi leaves the mouse to the terminal, so ask for it while the view is open.
 const MOUSE_ON = "\x1b[?1000h\x1b[?1003h\x1b[?1006h";
-const MOUSE_OFF = "\x1b[?1006l\x1b[?1003l\x1b[?1000l";
+const MOUSE_OFF = "\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1000l";
+// Reports the mouse in pixels instead of cells. A terminal without it would go on sending cells, and iTerm2
+// sends points, so use it only where it's known to work.
+const MOUSE_PIXELS = "\x1b[?1016h";
+// pi reads the reply. It asks only once itself, and the user can change the font size at any time.
+const ASK_CELL_SIZE = "\x1b[16t";
 
 export type Key = { key: string; ctrl: boolean; shift: boolean; alt: boolean };
 type Button = { label: string; dim?: boolean; press: () => void };
+/** A point on the screen or the picture. Measured in cells, but not always whole ones. */
 type Spot = Pick<TuiMouseEvent, "x" | "y" | "shift" | "alt" | "ctrl">;
 
 export class FullScreen implements Component {
@@ -36,6 +43,10 @@ export class FullScreen implements Component {
   readonly #close: () => void;
   readonly #browse: (url: string) => Promise<string>;
   readonly #ownsMouse: boolean;
+  /** Whether the terminal reports the mouse in pixels. */
+  readonly #pixels: boolean;
+  /** The screen size when the cell size was last asked for. */
+  #measured = "";
   #hits: Array<{ from: number; to: number; press: () => void }> = [];
   #choice = 0;
   /** The menu that `#choice` belongs to. */
@@ -66,8 +77,9 @@ export class FullScreen implements Component {
     this.#close = options.close;
     this.#browse = options.browse;
     this.#ownsMouse = options.screen.tui?.mode === "regular";
+    this.#pixels = this.#ownsMouse && reportsPixels(options.screen);
     if (this.#ownsMouse) {
-      this.#screen.write(MOUSE_ON);
+      this.#screen.write(this.#pixels ? MOUSE_ON + MOUSE_PIXELS : MOUSE_ON);
       process.once("exit", this.#restoreMouse);
     }
     void this.#views.openFull(this.#view, this.#stage());
@@ -99,9 +111,19 @@ export class FullScreen implements Component {
   render(width: number): string[] {
     const view = this.#view;
     const stage = this.#stage();
+    this.#measure();
     this.#views.fitFull(view, stage);
     this.#layOut(view.cells.full, stage.rows, width);
     return [this.#toolbar(width), ...this.#body, this.#footer(width)];
+  }
+
+  /** Changing the font size also changes how many cells fit, so ask for the cell size again when that happens. */
+  #measure(): void {
+    const size = `${this.#screen.cols}x${this.#screen.rows}`;
+    if (this.#pixels && size !== this.#measured) {
+      this.#measured = size;
+      this.#screen.write(ASK_CELL_SIZE);
+    }
   }
 
   /** Centers the picture on the stage. */
@@ -183,7 +205,7 @@ export class FullScreen implements Component {
   #footer(width: number): string {
     const theme = this.#theme;
     this.#trackMenu();
-    const { dialog, menu, hover, failure, problem, natural, kind, status } = this.#view;
+    const { dialog, menu, hover, failure, problem, natural, shown, kind, status } = this.#view;
     if (dialog !== undefined) {
       // The page chooses how long the message is, so it gets what the answer and the keys leave over.
       const typed = [...printable(dialog.answer)]
@@ -221,11 +243,15 @@ export class FullScreen implements Component {
       );
       return pad(`${theme.fg("error", message)}${theme.fg("dim", rest)}`, width);
     }
+    const scale =
+      natural !== undefined && shown !== undefined && shown.width < natural.width
+        ? `shown at ${Math.max(1, Math.round((shown.width / natural.width) * 100))}% · `
+        : "";
     const hint =
       status === "loading"
         ? "Loading… · Esc to return"
         : keepsOwnSize(kind)
-          ? `${natural === undefined ? "" : `${natural.width}×${natural.height} · `}Esc to return`
+          ? `${natural === undefined ? "" : `${natural.width}×${natural.height} · `}${scale}Esc to return`
           : kind === "chart"
             ? "Hover, click, or drag the chart · Esc to return"
             : "Click, scroll, or type · Ctrl+R reloads · Alt+←/→ history · Ctrl+−/+ zoom · Esc to return";
@@ -297,7 +323,9 @@ export class FullScreen implements Component {
   }
 
   #shortcut({ key, ctrl, alt }: Key): boolean {
-    if (key === "escape" || (ctrl && key === "c")) {
+    // Ctrl+C copies from a page. On macOS that takes Cmd+C, which the renderer has no way to receive.
+    const copies = isPage(this.#view.kind) && this.#view.open && process.platform !== "darwin";
+    if (key === "escape" || (ctrl && key === "c" && !copies)) {
       this.#close();
     } else if (!isPage(this.#view.kind)) {
       return false;
@@ -349,10 +377,15 @@ export class FullScreen implements Component {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult {
+    // pi reports only whole cells, so aim at the middle.
+    return this.#mouse({ ...event, x: event.x + 0.5, y: event.y + 0.5 });
+  }
+
+  #mouse(event: TuiMouseEvent): TuiMouseEventResult {
     if (event.type === "click") {
       return { handled: true, render: false };
     }
-    if (event.type === "press" && event.y === 0) {
+    if (event.type === "press" && event.y < 1) {
       this.#hits.find(({ from, to }) => event.x >= from && event.x < to)?.press();
       return { handled: true };
     }
@@ -371,8 +404,7 @@ export class FullScreen implements Component {
     const row = y - 1 - this.#offset.y;
     return {
       inside: col >= 0 && col < cols && row >= 0 && row < rows,
-      // Aim at the middle of the cell; the terminal doesn't report anything finer.
-      at: { x: col + 0.5, y: row + 0.5, shift, alt, ctrl },
+      at: { x: col, y: row, shift, alt, ctrl },
     };
   }
 
@@ -402,11 +434,16 @@ export class FullScreen implements Component {
     this.#inside = inside || this.#pressed;
   }
 
-  #rawMouse(code: number, x: number, y: number, released: boolean): void {
+  /** `left` and `top` count from 0, in pixels or cells. */
+  #rawMouse(code: number, left: number, top: number, released: boolean): void {
     if ((code & 128) !== 0) {
       // Extra buttons such as back and forward; the low bits would make them a left or middle click.
       return;
     }
+    const { widthPx, heightPx } = getCellDimensions();
+    // Some terminals count pixels from 0 instead of 1.
+    const x = this.#pixels ? Math.max(0, left) / widthPx : left + 0.5;
+    const y = this.#pixels ? Math.max(0, top) / heightPx : top + 0.5;
     const spot = { x, y, shift: (code & 4) !== 0, alt: (code & 8) !== 0, ctrl: (code & 16) !== 0 };
     if ((code & 64) !== 0) {
       const delta = (code & 1) === 0 ? -3 : 3;
@@ -414,16 +451,24 @@ export class FullScreen implements Component {
       this.#wheel(spot, sideways ? delta : 0, sideways ? 0 : delta);
       return;
     }
-    this.handleMouse({
+    this.#mouse({
       ...spot,
       type: (code & 32) !== 0 ? "move" : released ? "release" : "press",
       button: (["left", "middle", "right", "none"] as const)[code & 3] ?? "none",
-      screenX: x,
-      screenY: y,
+      screenX: Math.floor(x),
+      screenY: Math.floor(y),
       width: this.#screen.cols,
       height: this.#screen.rows,
     });
   }
+}
+
+function reportsPixels({ graphics }: Screen): boolean {
+  // pi assumes 9×18 until the terminal says otherwise, and a wrong size would put every click in the wrong place.
+  const { widthPx, heightPx } = getCellDimensions();
+  const known = widthPx !== 9 || heightPx !== 18;
+  const { terminal, tmux } = graphics;
+  return known && !tmux && (terminal === "Ghostty" || terminal === "kitty");
 }
 
 /** Turns terminal input into a key the renderer understands. */

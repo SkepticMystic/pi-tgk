@@ -24,6 +24,8 @@ say({
 });
 say({ event: "ladybird", ok: true });
 // Charts can ask for bad behavior: {"fake": "late-layout" | "wrong-frame" | "slow" | "fatal"}.
+// Images called large.png or small.png have a size of their own.
+const natural = new Map();
 const refused = new Map();
 const frames = new Map();
 const frame = (view, { cols, rows }) => {
@@ -54,7 +56,19 @@ createInterface({ input: process.stdin })
         frame(view, { cols: size.cols + 1, rows: size.rows });
         return;
       }
-      say({ event: "layout", view, kind: "chart", ...size, asked: size });
+      const named = /(large|small)\.png$/.exec(request.spec?.image ?? "")?.[1];
+      if (named !== undefined) natural.set(view, named === "large" ? 4000 : 50);
+      const width = natural.get(view);
+      const shown = Math.min(width, size.cols * 10);
+      const own =
+        width === undefined
+          ? {}
+          : {
+              natural: { width, height: width },
+              shown: { width: shown, height: shown },
+              shrunk: shown < width,
+            };
+      say({ event: "layout", view, kind: "chart", ...size, asked: size, ...own });
       if (fake === "late-layout")
         say({ event: "layout", view, cols: 5, rows: 5, asked: { cols: 5, rows: 5 } });
       if (op === "open") say({ event: "loaded", view });

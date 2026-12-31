@@ -38,7 +38,9 @@ Or show something yourself:
 
 **To open a view full screen**, click it, or press `Ctrl+Alt+G` for the latest one. Clicking works in pi's fullscreen mode; in regular mode, use the shortcut or `/tgk open`. `Esc` returns.
 
-On pages, `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctrl+-`, `Ctrl++` and `Ctrl+0` zoom. Ghostty and some other terminals keep those zoom keys for their own font size; use the `−` and `+` buttons in the toolbar there. `↗ browser` opens the page in your own browser, or copies its address over SSH.
+In pi's regular mode, Ghostty and kitty report the mouse to the pixel, which helps on dense charts. Elsewhere it's to the nearest cell.
+
+On pages, `Ctrl+C` copies the selected text (on macOS it returns, like `Esc`), `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctrl+-`, `Ctrl++` and `Ctrl+0` zoom. Ghostty and some other terminals keep those zoom keys for their own font size; use the `−` and `+` buttons in the toolbar there. `↗ browser` opens the page in your own browser, or copies its address over SSH.
 
 ## What the model gets
 

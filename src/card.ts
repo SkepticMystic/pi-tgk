@@ -13,8 +13,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { placeholderRows } from "./kitty.ts";
 import type { Screen } from "./screen.ts";
-import { KIND_NAMES, printable } from "./specs.ts";
-import { CARD_MARGIN, type View, type Views } from "./views.ts";
+import { KIND_NAMES, keepsOwnSize, printable } from "./specs.ts";
+import { CARD_MARGIN, MAX_COUNTED, type View, type Views } from "./views.ts";
 
 export type CardOptions = {
   view: View;
@@ -56,6 +56,7 @@ export class Card implements Component {
       view.settled,
       picture,
       hint(this.options),
+      errorsIn(this.options),
       fallback !== undefined,
     ]);
     if (key === this.#key && fallback === undefined) {
@@ -85,13 +86,18 @@ export class Card implements Component {
   #heading(title: string, room: number): string {
     const { view, theme } = this.options;
     const mark = view.status === "failed" ? theme.fg("error", "✗") : theme.fg("accent", "◆");
-    const right = hint(this.options);
+    const errors = errorsIn(this.options);
     const left = `${mark} ${theme.bold(KIND_NAMES[view.kind])}${title === "" ? "" : theme.fg("muted", ` · ${title}`)}`;
-    const space = room - visibleWidth(right) - 2;
-    if (right === "" || space < 16) {
-      return truncateToWidth(left, room, "…");
+    // On a narrow card, errors matter more than how to open it.
+    for (const action of [hint(this.options), ""]) {
+      const rest = errors !== "" && action !== "" ? ` · ${action}` : action;
+      const space = room - visibleWidth(errors + rest) - 2;
+      if (errors + rest !== "" && space >= 16) {
+        const right = theme.fg("error", errors) + theme.fg("dim", rest);
+        return `${truncateToWidth(left, space, "…", true)}  ${right}`;
+      }
     }
-    return `${truncateToWidth(left, space, "…", true)}  ${theme.fg("dim", right)}`;
+    return truncateToWidth(left, room, "…");
   }
 
   /** Where live views can't be drawn, pi's own image support shows the last picture saved to disk. */
@@ -143,12 +149,25 @@ export function titleOf(view: View): string {
     : printable(own);
 }
 
+function errorsIn({ view, screen }: CardOptions): string {
+  // In pi's regular mode the count waits for the view to settle, for the same reason that titles are fixed.
+  const count = screen.tui?.mode === "fullscreen" ? view.problems : view.settledProblems;
+  if (count === 0 || view.status === "failed") {
+    return "";
+  }
+  return count > MAX_COUNTED ? `${MAX_COUNTED}+ errors` : `${count} error${count === 1 ? "" : "s"}`;
+}
+
 function hint({ view, screen, shortcut }: CardOptions): string {
   if (!screen.canDraw || view.status === "failed") {
     return "";
   }
   if (view.status === "loading" && !view.settled) {
     return "loading…";
+  }
+  if (keepsOwnSize(view.kind) && view.status !== "asleep" && view.shrunk === false) {
+    // It already has its full size.
+    return "";
   }
   const action = view.status === "asleep" ? "load" : "expand";
   return screen.tui?.mode === "fullscreen"
