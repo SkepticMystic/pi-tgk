@@ -2,8 +2,10 @@
 //
 // The function-in-JSON check and the sizing rules follow tgk-claude (MIT); see THIRD_PARTY_NOTICES.md.
 
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { type Cells, MAX_CELLS } from './kitty.ts'
 
 export type ViewKind = 'chart' | 'page' | 'html' | 'svg' | 'image'
@@ -82,7 +84,8 @@ export function wantedFrom(input: ShowInput, cwd: string): Wanted {
     return { spec: { html: value, ...zoom }, kind: 'html', title: title ?? markupTitle(value), height }
   }
   const url = pageAddress(value.trim(), cwd)
-  return { spec: { url, ...zoom }, kind: 'page', title: title ?? (hostOf(url) || baseName(url)), height }
+  const name = hostOf(url) || baseName(value.trim().replace(/^@|[?#].*$/gs, ''))
+  return { spec: { url, ...zoom }, kind: 'page', title: title ?? name, height }
 }
 
 /** What `/tgk <argument>` shows: an address, an image, an HTML file, or a chart file. */
@@ -115,10 +118,19 @@ function hasScheme(text: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(text)
 }
 
-// The renderer accepts hostnames and paths alike, so only rewrite what is clearly a local file.
+// Local files become file: URLs, which can carry a query or fragment. A missing one then loads as an
+// error page, where the renderer never answers for a bare path that doesn't exist.
 function pageAddress(address: string, cwd: string): string {
-  const local = !hasScheme(address) && (/^(?:@|~\/|\.{0,2}\/)/.test(address) || /^[^:?#]+\.x?html?$/i.test(address))
-  return local ? localPath(address, cwd) : address
+  if (hasScheme(address)) {
+    return address
+  }
+  const exists = existsSync(localPath(address, cwd))
+  const name = exists ? address : address.replace(/[?#].*$/s, '')
+  const first = name.split('/', 1)[0] ?? ''
+  // "example.com/x.html" is an address unless there is such a file; "x.html" and "docs/x.html" are files.
+  const host = /^localhost$|:/i.test(first) || (/[^.]\.[^.]/.test(first) && (first !== name || !/\.x?html?$/i.test(name)))
+  const local = exists || /^(?:@|~\/|\.{0,2}\/)/.test(name) || !host || existsSync(localPath(name, cwd))
+  return local ? pathToFileURL(localPath(name, cwd)).href + address.slice(name.length) : address
 }
 
 /** False when a page comes from this machine: a local file, localhost, or a loopback address. */
@@ -183,6 +195,9 @@ const FUNCTION = /^\s*(?:async\s+)?(?:function\s*[\w$]*\s*\([^)]*\)\s*\{|\([^()]
 const CALLBACKS = new Set([
   'formatter',
   'valueFormatter',
+  'labelFormatter',
+  'optionToContent',
+  'contentToOption',
   'renderItem',
   'color',
   'symbol',

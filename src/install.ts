@@ -4,11 +4,12 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, createWriteStream } from 'node:fs'
 import { access, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { homedir, release, tmpdir } from 'node:os'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
+import { speaksProtocol } from './renderer.ts'
 
 const run = promisify(execFile)
 
@@ -33,6 +34,8 @@ export const PACKAGES: Readonly<Record<string, Package>> = {
 const RELEASES = 'https://github.com/terminal-graphics/tgk/releases/download'
 const SOURCE = 'https://github.com/terminal-graphics/tgk#building-from-source'
 const MIN_GLIBC = '2.39'
+// Darwin 24 is macOS 15.
+const MIN_DARWIN = 24
 const STALL_MS = 60_000
 const UNPACK_MS = 5 * 60_000
 const LEFTOVER_MS = 24 * 60 * 60_000
@@ -55,6 +58,10 @@ export async function findTg(options: FindOptions): Promise<Found> {
   const named = options.tgPath.trim()
   if (named !== '') {
     const path = named.startsWith('~/') ? join(homedir(), named.slice(2)) : named
+    if (!isAbsolute(path)) {
+      // It would resolve against the project, which must not choose the program.
+      throw new Error(`The "tgPath" setting must be an absolute path or start with ~/, not ${path}.`)
+    }
     if (!(await executable(path))) {
       throw new Error(`The "tgPath" setting points to ${path}, which isn't an executable file.`)
     }
@@ -62,26 +69,42 @@ export async function findTg(options: FindOptions): Promise<Found> {
   }
   for (const directory of (process.env.PATH ?? '').split(delimiter)) {
     const path = join(directory, 'tg')
-    if (directory !== '' && (await executable(path)) && (await isTgk(path))) {
+    // A relative entry would run whatever the project calls `tg`.
+    if (isAbsolute(directory) && (await executable(path)) && (await isCompatible(path))) {
       return { path, from: 'PATH' }
     }
   }
   return { path: await install(options), from: 'download' }
 }
 
-// Other programs are called `tg` too (a Telegram client, for one), so check before using it.
-async function isTgk(path: string): Promise<boolean> {
+// Other programs are called `tg` too (a Telegram client, for one), and another tgk release may speak
+// another protocol, so check before using it.
+async function isCompatible(path: string): Promise<boolean> {
+  let cache: string | undefined
   try {
     const { stdout } = await run(path, ['serve', '--help'], { timeout: 5000 })
-    return stdout.includes('JSONL') && stdout.includes('--cache')
+    if (!stdout.includes('JSONL') || !stdout.includes('--cache')) {
+      return false
+    }
+    cache = await mkdtemp(join(tmpdir(), 'pi-tgk-check-'))
+    // It introduces itself, then stops because its input is closed.
+    const serving = run(path, ['serve', '--cache', cache], { timeout: 5000 })
+    serving.child.stdin?.on('error', () => {}).end()
+    const [hello = ''] = (await serving).stdout.split('\n')
+    return speaksProtocol(JSON.parse(hello).protocol)
   } catch {
     return false
+  } finally {
+    if (cache !== undefined) {
+      await rm(cache, { recursive: true, force: true })
+    }
   }
 }
 
 async function install(options: FindOptions): Promise<string> {
   const target = join(options.home, TGK_VERSION)
   const tg = join(target, 'bin', 'tg')
+  await removeLeftovers(options.home)
   if (await executable(tg)) {
     return tg
   }
@@ -95,12 +118,13 @@ async function install(options: FindOptions): Promise<string> {
         `Build tg from source (${SOURCE}) and set "tgPath".`,
     )
   }
-  const libc = libcProblem()
-  if (libc !== undefined && options.packages === undefined) {
-    throw new Error(`${libc} Build tg from source (${SOURCE}) and set "tgPath".`)
+  const problem = systemProblem()
+  if (problem !== undefined && options.packages === undefined) {
+    throw new Error(`${problem} Build tg from source (${SOURCE}) and set "tgPath".`)
   }
   await mkdir(options.home, { recursive: true })
-  await removeLeftovers(options.home)
+  // Releases arrive here whole, so one without its binary is damaged, and would block the new one.
+  await rm(target, { recursive: true, force: true })
   const work = await mkdtemp(join(options.home, '.download-'))
   try {
     const archive = join(work, wanted.archive)
@@ -109,7 +133,7 @@ async function install(options: FindOptions): Promise<string> {
     const [command, args] = wanted.archive.endsWith('.zip')
       ? (['unzip', ['-q', archive, '-d', work]] as const)
       : (['tar', ['-xzf', archive, '-C', work]] as const)
-    await run(command, [...args], { timeout: UNPACK_MS })
+    await run(command, [...args], { timeout: UNPACK_MS, signal: options.signal })
     try {
       await rename(join(work, wanted.name), target)
     } catch (error) {
@@ -180,7 +204,10 @@ function reason(error: unknown): string {
   return cause instanceof Error ? `${message} (${cause.message})` : message
 }
 
-function libcProblem(): string | undefined {
+function systemProblem(): string | undefined {
+  if (process.platform === 'darwin' && Number.parseInt(release(), 10) < MIN_DARWIN) {
+    return 'The prebuilt tgk package needs macOS 15 or later.'
+  }
   if (process.platform !== 'linux') {
     return undefined
   }
@@ -199,11 +226,11 @@ function libcProblem(): string | undefined {
 }
 
 async function removeLeftovers(home: string): Promise<void> {
-  for (const name of await readdir(home)) {
+  for (const name of await readdir(home).catch(() => [])) {
     const path = join(home, name)
     const info = name.startsWith('.download-') ? await stat(path).catch(() => undefined) : undefined
     if (info !== undefined && Date.now() - info.mtimeMs > LEFTOVER_MS) {
-      await rm(path, { recursive: true, force: true })
+      await rm(path, { recursive: true, force: true }).catch(() => undefined)
     }
   }
 }
@@ -217,14 +244,14 @@ async function executable(path: string): Promise<boolean> {
   }
 }
 
-/** Deletes files in `directory` that haven't been written for `days`. */
+/** Deletes files in `directory` that haven't been written for `days`, as far as it can. */
 export async function prune(directory: string, days: number): Promise<void> {
   const names = await readdir(directory).catch(() => [])
   for (const name of names) {
     const path = join(directory, name)
     const info = await stat(path).catch(() => undefined)
     if (info?.isFile() && Date.now() - info.mtimeMs > days * 24 * 60 * 60_000) {
-      await rm(path, { force: true })
+      await rm(path, { force: true }).catch(() => undefined)
     }
   }
 }

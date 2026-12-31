@@ -10,12 +10,14 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { after, before, test } from 'node:test'
 import { findTg, TGK_VERSION } from '../src/install.ts'
 
@@ -78,8 +80,26 @@ test('two sessions can install at the same time', async () => {
 })
 
 test('a download with the wrong digest is never unpacked', async () => {
+  const tools = join(root, 'tools')
+  mkdirSync(tools)
+  writeFileSync(join(tools, 'tar'), `#!/bin/sh\ntouch '${tools}/unpacked'\n`)
+  chmodSync(join(tools, 'tar'), 0o755)
+  process.env.PATH = `${tools}:/usr/bin:/bin`
   await assert.rejects(findTg(options('bad', '0'.repeat(64))), /SHA-256/)
+  process.env.PATH = '/usr/bin:/bin'
+  assert.equal(existsSync(join(tools, 'unpacked')), false)
   assert.deepEqual(readdirSync(join(root, 'bad')), [])
+})
+
+test('a damaged release is replaced, and abandoned downloads are cleaned up', async () => {
+  const home = join(root, 'damaged')
+  mkdirSync(join(home, TGK_VERSION, 'share'), { recursive: true })
+  assert.equal((await findTg(options('damaged'))).from, 'download')
+  mkdirSync(join(home, '.download-old'))
+  const longAgo = Date.now() / 1000 - 9 * 24 * 60 * 60
+  utimesSync(join(home, '.download-old'), longAgo, longAgo)
+  await findTg(options('damaged'))
+  assert.deepEqual(readdirSync(home), [TGK_VERSION])
 })
 
 test('missing platforms, missing files and turned-off installs explain what to do', async () => {
@@ -90,6 +110,7 @@ test('missing platforms, missing files and turned-off installs explain what to d
   )
   await assert.rejects(findTg({ ...options('never'), install: 'never' }), /"install" is set to "never"/)
   await assert.rejects(findTg({ ...options('x'), tgPath: '/nope/tg' }), /isn't an executable file/)
+  await assert.rejects(findTg({ ...options('x'), tgPath: 'bin/tg' }), /must be an absolute path/)
   assert.equal(existsSync(join(root, 'never')), false)
 })
 
@@ -99,9 +120,20 @@ test('PATH is used only when its tg is this tg', async () => {
   const tg = join(directory, 'tg')
   writeFileSync(tg, '#!/bin/sh\necho "Telegram client"\n')
   chmodSync(tg, 0o755)
-  process.env.PATH = `${directory}:${path}`
+  // The stand-in needs node, but node's own directory could hold a real tg.
+  symlinkSync(process.execPath, join(directory, 'node'))
+  process.env.PATH = `${directory}:/usr/bin:/bin`
   assert.equal((await findTg(options('good'))).from, 'download')
   copyFileSync(join(import.meta.dirname, 'fixtures', 'fake-tg.mjs'), tg)
   assert.deepEqual(await findTg(options('good')), { path: tg, from: 'PATH' })
+  process.env.FAKE_TG = 'old'
+  assert.equal((await findTg(options('good'))).from, 'download')
+  delete process.env.FAKE_TG
+  // A project could put its own program in a relative PATH entry.
+  const node = join(root, 'node-only')
+  mkdirSync(node)
+  symlinkSync(process.execPath, join(node, 'node'))
+  process.env.PATH = `${relative(process.cwd(), directory)}:${node}:/usr/bin:/bin`
+  assert.equal((await findTg(options('good'))).from, 'download')
   process.env.PATH = '/usr/bin:/bin'
 })

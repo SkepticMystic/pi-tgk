@@ -45,12 +45,16 @@ export type View = Wanted & {
   drawnOn?: string
   /** Counts pictures saved to disk, so a still copy knows when to reload. */
   posters: number
+  /** The card's title, fixed once the view has settled. */
+  caption?: string
   waiters: Set<() => void>
   /** Tool calls working on this view, which must not be frozen under them. */
   busy: number
   /** Changes made since it was shown, and the renderer process that knows about them. */
   updates: Array<Record<string, unknown>>
   generation?: number
+  /** The renderer's own record of the changes includes some that failed. */
+  tainted?: boolean
 }
 
 const RESIZE_MS = 250
@@ -145,6 +149,19 @@ export class Views {
     return view
   }
 
+  /** Drops a view that never appeared, so that commands don't offer it. */
+  forget(view: View): void {
+    if (view.place === 'full') {
+      return
+    }
+    this.renderer.send({ op: 'close', view: view.id })
+    view.open = false
+    clearTimeout(this.#resizes.get(view.id))
+    this.#resizes.delete(view.id)
+    this.#views.delete(view.id)
+    wake(view)
+  }
+
   get(id: string): View | undefined {
     return this.#views.get(id)
   }
@@ -180,12 +197,19 @@ export class Views {
     view.open = true
     view.status = 'loading'
     view.failure = undefined
+    view.hover = view.dialog = view.menu = undefined
     view.settled = false
     view.errors = []
     view.errorCount = 0
     view.drawnOn = this.#screen.surface
     const cells = view.place === 'full' && view.cells.full !== undefined ? view.cells.full : this.#wantInline(view)
     view.sent = { ...cells, place: view.place }
+    if (view.tainted && view.generation === this.renderer.generation) {
+      // Closing makes the renderer forget its changes; the good ones are sent again below.
+      this.renderer.send({ op: 'close', view: view.id })
+      view.generation = undefined
+    }
+    view.tainted = false
     this.renderer.send({ op: 'open', view: view.id, spec: view.spec, ...cells, activity: activityOf(view) })
     // The renderer remembers updates when a view reopens, but a new process has never seen them.
     if (view.generation !== this.renderer.generation) {
@@ -199,8 +223,13 @@ export class Views {
     this.#screen.redraw()
   }
 
+  /** Passes on something the user or the model did. */
   input(view: View, request: Record<string, unknown>): void {
     view.usedAt = Date.now()
+    this.#send(view, request)
+  }
+
+  #send(view: View, request: Record<string, unknown>): void {
     if (view.open) {
       this.renderer.send({ ...request, view: view.id })
     }
@@ -210,6 +239,14 @@ export class Views {
   updateChart(view: View, update: Record<string, unknown>): void {
     view.updates.push(update)
     this.input(view, { op: 'update', update })
+  }
+
+  /** Forgets all but the first `count` changes after the rest failed, so a second try doesn't apply them twice. */
+  undoUpdates(view: View, count: number): void {
+    if (view.updates.length > count) {
+      view.updates.length = count
+      view.tainted = true
+    }
   }
 
   freeze(view: View): void {
@@ -241,18 +278,21 @@ export class Views {
   }
 
   /** A PNG of the view as base64, or undefined if there is nothing to capture. */
-  snapshot(view: View, width: number, ms: number): Promise<string | undefined> {
-    if (!view.open) {
+  snapshot(view: View, width: number, ms: number, signal?: AbortSignal): Promise<string | undefined> {
+    if (!view.open || signal?.aborted) {
       return Promise.resolve(undefined)
     }
     const request = this.#nextSnapshot++
     return new Promise(resolve => {
       const finish = (png: string | undefined) => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
         this.#snapshots.delete(request)
         resolve(png)
       }
-      const timer = setTimeout(() => finish(undefined), ms)
+      const cancel = () => finish(undefined)
+      const timer = setTimeout(cancel, ms)
+      signal?.addEventListener('abort', cancel)
       this.#snapshots.set(request, finish)
       this.renderer.send({ op: 'snapshot', view: view.id, request, width })
     })
@@ -273,6 +313,7 @@ export class Views {
       clearTimeout(timer)
     }
     this.#resizes.clear()
+    this.#dropSnapshots()
     return this.renderer.stop()
   }
 
@@ -295,7 +336,10 @@ export class Views {
       setTimeout(
         () => {
           this.#resizes.delete(view.id)
-          this.#resize(view, this.#wantInline(view))
+          // It may have gone full screen in the meantime; coming back sizes it again.
+          if (view.place === 'inline') {
+            this.#resize(view, this.#wantInline(view))
+          }
         },
         first ? 0 : RESIZE_MS,
       ),
@@ -319,11 +363,12 @@ export class Views {
       return
     }
     view.sent = { ...cells, place: view.place }
-    this.input(view, { op: 'resize', ...cells })
+    this.#send(view, { op: 'resize', ...cells })
   }
 
   async openFull(view: View, cells: Cells): Promise<void> {
     view.place = 'full'
+    view.usedAt = Date.now()
     // Charts and pages fill the stage; for images and SVGs it's a limit until the renderer replies.
     view.cells.full = keepsOwnSize(view.kind) ? undefined : cells
     if (view.open) {
@@ -344,6 +389,7 @@ export class Views {
       this.input(view, { op: 'menu' })
     }
     view.place = 'inline'
+    view.usedAt = Date.now()
     view.cells.full = undefined
     view.hover = view.dialog = view.menu = undefined
     this.#screen.remove(view.images.full)
@@ -354,9 +400,9 @@ export class Views {
   }
 
   #nudge(view: View): void {
-    this.input(view, { op: 'activity', activity: activityOf(view) })
-    this.input(view, { op: 'refresh' })
-    this.input(view, { op: 'credit' })
+    this.#send(view, { op: 'activity', activity: activityOf(view) })
+    this.#send(view, { op: 'refresh' })
+    this.#send(view, { op: 'credit' })
   }
 
   // ── Pictures ───────────────────────────────────────────────────────────────────────────────
@@ -541,10 +587,14 @@ export class Views {
       }
       wake(view)
     }
+    this.#dropSnapshots()
+    this.#screen.redraw()
+  }
+
+  #dropSnapshots(): void {
     for (const finish of [...this.#snapshots.values()]) {
       finish(undefined)
     }
-    this.#screen.redraw()
   }
 
   #setCell(cell: unknown): void {

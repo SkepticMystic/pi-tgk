@@ -154,8 +154,9 @@ export default function tgk(pi: ExtensionAPI): void {
       let view = views.get(details.view)
       if (view === undefined) {
         try {
-          // The session holds the arguments as the model wrote them, before pi converted their types.
-          const input = Value.Convert(showParameters, structuredClone(args)) as ShowInput
+          // The session holds the arguments as the model wrote them, before pi dropped nulls and converted types.
+          const given = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null))
+          const input = Value.Convert(showParameters, structuredClone(given)) as ShowInput
           view = views.restore(details.view, wantedFrom(input, cwd), details.cells)
         } catch {
           return new Text(theme.fg('muted', printableLines(textOf(result.content))), 1, 0)
@@ -246,18 +247,27 @@ export default function tgk(pi: ExtensionAPI): void {
     }
     const wanted = wantedFromArgument(argument, ctx.cwd, path => readFileSync(path, 'utf8'))
     const view = views.create(wanted)
-    await views.using(view, async () => {
-      await views.run(view)
-      // The entry is saved once, so wait until the picture's size is known.
-      await views.settle(view, 8000)
-    })
+    try {
+      await views.using(view, async () => {
+        await views.run(view)
+        // The entry is saved once, so wait until the picture's size is known.
+        await views.settle(view, 8000)
+      })
+    } catch (error) {
+      views.forget(view)
+      throw error
+    }
     if (view.failure !== undefined) {
+      views.forget(view)
       throw new Error(view.failure)
     }
     pi.appendEntry<Entry>(ENTRY, { wanted, details: { view: view.id, cells: view.cells.inline } })
   }
 
   const pick = async (ctx: ExtensionContext) => {
+    if (ctx.mode !== 'tui') {
+      throw new Error('/tgk open works only in interactive mode.')
+    }
     const all = views.list()
     if (all.length === 0) {
       ctx.ui.notify('There are no views in this session yet.', 'info')
@@ -327,12 +337,18 @@ export default function tgk(pi: ExtensionAPI): void {
     }
   }
   let matching: NodeJS.Timeout | undefined
+  let closing = false
   // pi invalidates everything for many reasons, so look again only once things are quiet. The
   // background has to be asked for each time: it decides whether charts are light or dark.
   const matchTheme = () => {
     clearTimeout(matching)
+    if (closing) {
+      return
+    }
     matching = setTimeout(() => {
-      if (config.background !== '' || screen.tui === undefined) {
+      // pi pauses stdin when it stops its TUI, which can be well before session_shutdown reaches us. The
+      // terminal's replies would then go to the shell, or to a program pi started.
+      if (config.background !== '' || screen.tui === undefined || process.stdin.isPaused()) {
         sendTheme()
         return
       }
@@ -351,11 +367,16 @@ export default function tgk(pi: ExtensionAPI): void {
   pi.on('session_start', async (_event, ctx) => {
     context = ctx
     void prune(join(cacheDirectory, 'looks'), KEEP_DAYS)
+    if (problems.length > 0) {
+      const message = `${configPath(getAgentDir())}: ${problems.join('; ')}`
+      if (ctx.hasUI) {
+        ctx.ui.notify(message, 'warning')
+      } else {
+        console.error(message)
+      }
+    }
     if (ctx.mode !== 'tui') {
       return
-    }
-    if (problems.length > 0) {
-      ctx.ui.notify(`${configPath(getAgentDir())}: ${problems.join('; ')}`, 'warning')
     }
     screen.graphics = await detectGraphics(config)
     // An empty widget is the supported way to reach the terminal that pi draws on.
@@ -369,7 +390,9 @@ export default function tgk(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async ({ reason }) => {
-    // By now pi has left its fullscreen mode, if it was in it, so its mode can't tell us.
+    // Before anything that waits: nobody reads the terminal's replies once pi has stopped.
+    closing = true
+    clearTimeout(matching)
     const replay = reason === 'quit' && context?.mode === 'tui' && screen.canDraw
     // Give the renderer a moment to save its last pictures, but don't make quitting feel slow.
     await new Promise<void>(resolve => {
@@ -380,15 +403,17 @@ export default function tgk(pi: ExtensionAPI): void {
       })
     })
     if (replay) {
-      // On quitting fullscreen mode, pi prints the transcript to the normal screen, which has none of the pictures.
+      // On quitting fullscreen mode, pi prints the transcript to the normal screen, which has none of the
+      // pictures. Ended by a signal, it does that only after this handler, so send them last of all.
+      let pictures = ''
       for (const view of views.list().slice(0, REPLAYED)) {
         const png = await views.poster(view)
         if (png !== undefined && view.cells.inline !== undefined) {
-          process.stdout.write(transmit(view.images.inline, view.cells.inline, { png }, screen.graphics.tmux))
+          pictures += transmit(view.images.inline, view.cells.inline, { png }, screen.graphics.tmux)
         }
       }
+      process.once('exit', () => process.stdout.write(pictures))
     }
-    clearTimeout(matching)
     screen.detach()
     context = undefined
   })

@@ -1,12 +1,19 @@
 // Runs `tg serve` and speaks its JSON-lines protocol. The child only renders: it never writes to the terminal.
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { StringDecoder } from 'node:string_decoder'
 
 const HELLO_MS = 8000
 const EXIT_MS = 2000
 const STDERR_KEPT = 600
 const PROTOCOL = { major: 1, minor: 3 }
+
+/** Whether pi-tgk can use a `tg` that announces this protocol. */
+export function speaksProtocol(protocol: unknown): boolean {
+  const [major, minor] = String(protocol).split('.').map(Number)
+  return major === PROTOCOL.major && (minor ?? 0) >= PROTOCOL.minor
+}
 
 export type RendererEvent = { event: string; view?: string | null; [field: string]: unknown }
 
@@ -81,6 +88,11 @@ export class Renderer {
     }
     // Not detached: tg reads the cell size from the controlling terminal.
     const child = spawn(tg, ['serve', '--cache', this.#handlers.cacheDirectory], { stdio: ['pipe', 'pipe', 'pipe'] })
+    if (child.pid === undefined) {
+      // When Node runs out of file descriptors, the child has no streams to listen to, only this error.
+      const [error] = (await once(child, 'error')) as [Error]
+      throw new Error(`Couldn't start ${tg}: ${error.message}`)
+    }
     this.#child = child
     let stderr = ''
     child.stderr.on('data', (chunk: Buffer) => {
@@ -120,8 +132,7 @@ export class Renderer {
           this.#handlers.onEvent(event)
           return
         }
-        const [major, minor] = String(event.protocol).split('.').map(Number)
-        if (major !== PROTOCOL.major || !((minor ?? 0) >= PROTOCOL.minor)) {
+        if (!speaksProtocol(event.protocol)) {
           fail(
             `${tg} uses protocol ${String(event.protocol)}, but pi-tgk needs ${PROTOCOL.major}.${PROTOCOL.minor} or a later ${PROTOCOL.major}.x.`,
           )

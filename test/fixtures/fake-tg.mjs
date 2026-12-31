@@ -36,7 +36,7 @@ createInterface({ input: process.stdin })
     const { op, view } = request
     if (process.env.FAKE_TG_LOG) appendFileSync(process.env.FAKE_TG_LOG, `${line}\n`)
     if (op === 'open' || op === 'resize') {
-      if (request.spec?.url === 'crash') process.exit(3)
+      if (request.spec?.url?.endsWith('crash')) process.exit(3)
       if (request.spec?.image?.endsWith('missing.png')) {
         say({ event: 'error', view, fatal: true, cause: 'load', message: 'No such file' })
         return
@@ -61,6 +61,14 @@ createInterface({ input: process.stdin })
       writeFileSync(`${cache}/${view}-${size.cols}x${size.rows}.png`, Buffer.from(PNG, 'base64'))
       say({ event: 'poster', view, file: '', generation: 1, ...size })
       if (op === 'open' && fake !== 'slow') say({ event: 'settled', view })
+      if (request.spec?.url?.endsWith('ticking')) {
+        say({ event: 'page', view, title: 'Inbox' })
+        setTimeout(() => say({ event: 'page', view, title: '(1) Inbox' }), 100)
+      }
+    } else if (op === 'update' && request.update.fake === 'crash') {
+      process.exit(3)
+    } else if (op === 'update' && request.update.fake === 'fatal') {
+      say({ event: 'error', view, fatal: true, cause: 'content', message: 'bad update' })
     } else if (op === 'update' || op === 'navigate' || op === 'reload') {
       say({ event: 'settled', view })
     } else if (op === 'credit' && refused.has(view)) {
@@ -73,4 +81,4 @@ createInterface({ input: process.stdin })
       say({ event: 'snapshot', view, request: request.request, png: PNG, width: 1, height: 1 })
     }
   })
-  .on('close', () => process.exit(0))
+  .on('close', () => setTimeout(() => process.exit(0), process.env.FAKE_TG === 'slow-exit' ? 300 : 0))

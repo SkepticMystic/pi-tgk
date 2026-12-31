@@ -44,7 +44,10 @@ export class Card implements Component {
     }
     const picture = screen.canDraw ? view.cells.inline : undefined
     const fallback = screen.canDraw ? undefined : this.#still()
-    const title = titleOf(view)
+    const title = view.caption ?? titleOf(view)
+    if (view.settled) {
+      view.caption = title
+    }
     const key = JSON.stringify([
       width,
       title,
@@ -59,7 +62,7 @@ export class Card implements Component {
       return this.#lines
     }
     this.#key = key
-    const margin = ' '.repeat(CARD_MARGIN)
+    const margin = width > 2 * CARD_MARGIN ? ' '.repeat(CARD_MARGIN) : ''
     const room = Math.max(1, width - 2 * CARD_MARGIN)
     const lines = [margin + this.#heading(title, room)]
     if (view.failure !== undefined) {
@@ -115,8 +118,8 @@ export class Card implements Component {
   }
 }
 
-// After a view settles its title line stays put: in pi's regular mode, changing a line that has
-// scrolled away makes the whole transcript repaint.
+// Once a view settles, its card keeps the title it has (`caption`): in pi's regular mode, changing a line
+// that has scrolled away repaints the whole transcript and clears the scrollback.
 function titleOf(view: View): string {
   const own = view.kind === 'page' ? (view.page.title ?? view.title) : (view.title ?? view.page.title)
   // Untitled chart and HTML documents report the renderer's internal names.

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { visibleWidth } from '@earendil-works/pi-tui'
-import { DEFAULTS, parseConfig } from '../src/config.ts'
+import { DEFAULTS, loadConfig, parseConfig } from '../src/config.ts'
 import { DIACRITICS } from '../src/diacritics.ts'
-import { keyFrom } from '../src/fullscreen.ts'
+import { FullScreen, keyFrom } from '../src/fullscreen.ts'
 import { newImageId, placeholderRows, transmit } from '../src/kitty.ts'
 import { chooseGraphics } from '../src/screen.ts'
 import { inlineCells, isRemote, printable, rejectFunctionText, wantedFrom, wantedFromArgument } from '../src/specs.ts'
@@ -49,8 +53,14 @@ test('graphics need a terminal that draws placeholders', () => {
   assert.equal(chooseGraphics({ TERM_PROGRAM: 'WezTerm' }, auto).mode, 'none')
   assert.equal(chooseGraphics({ TERM_PROGRAM: 'WezTerm' }, { ...auto, graphics: 'on' }).mode, 'png')
   assert.equal(chooseGraphics({ TERM_PROGRAM: 'ghostty' }, { ...auto, graphics: 'off' }).mode, 'none')
-  assert.equal(chooseGraphics({}, auto, { client: 'xterm-ghostty', passthrough: true }).mode, 'png')
-  assert.match(chooseGraphics({}, auto, { client: 'xterm-ghostty', passthrough: false }).reason, /allow-passthrough/)
+  for (const client of ['xterm-ghostty', 'ghostty 1.3.1 xterm-ghostty', 'iTerm2 3.6.1 xterm-256color', 'kitty(0.43.1) xterm-kitty']) {
+    assert.equal(chooseGraphics({}, auto, { client, passthrough: 'all' }).mode, 'png', client)
+  }
+  assert.equal(chooseGraphics({}, auto, { client: 'WezTerm 2025 xterm-256color', passthrough: 'all' }).mode, 'none')
+  const lossy = chooseGraphics({}, auto, { client: 'xterm-ghostty', passthrough: 'on' })
+  assert.equal(lossy.mode, 'png')
+  assert.match(lossy.reason, /hidden/)
+  assert.match(chooseGraphics({}, auto, { client: 'xterm-ghostty', passthrough: 'off' }).reason, /allow-passthrough/)
 })
 
 test('input must name exactly one source', () => {
@@ -63,11 +73,39 @@ test('input must name exactly one source', () => {
 test('paths resolve against the working directory and addresses are left alone', () => {
   assert.equal(wantedFrom({ image: 'a/b.png' }, '/w').spec.image, '/w/a/b.png')
   assert.equal(wantedFrom({ image: '@b.svg' }, '/w').kind, 'svg')
-  assert.equal(wantedFrom({ url: './x.html' }, '/w').spec.url, '/w/x.html')
-  assert.equal(wantedFrom({ url: 'docs/x.html' }, '/w').spec.url, '/w/docs/x.html')
-  assert.equal(wantedFrom({ url: 'localhost:3000' }, '/w').spec.url, 'localhost:3000')
-  assert.equal(wantedFrom({ url: 'https://a.com/x.html' }, '/w').spec.url, 'https://a.com/x.html')
   assert.equal(wantedFrom({ chart: {}, feed: 'm.jsonl' }, '/w').spec.feed, '/w/m.jsonl')
+})
+
+test('local pages become file URLs with their query and fragment, and addresses are left alone', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pi-tgk-units-'))
+  try {
+    mkdirSync(join(directory, 'site.com'))
+    writeFileSync(join(directory, 'site.com', 'x.html'), '')
+    writeFileSync(join(directory, 'odd#name.html'), '')
+    const url = (address: string) => wantedFrom({ url: address }, directory).spec.url
+    const file = (name: string) => pathToFileURL(join(directory, name)).href
+    assert.equal(url('./x.html'), file('x.html'))
+    assert.equal(url('docs/x.html?a=1#b'), file('docs/x.html') + '?a=1#b')
+    assert.equal(url('report.html#s'), file('report.html') + '#s')
+    assert.equal(url('my page.html'), file('my page.html'))
+    assert.equal(url('odd#name.html'), file('odd#name.html'))
+    assert.equal(url('/abs/x.html?q'), 'file:///abs/x.html?q')
+    assert.equal(url('site.com/x.html'), file('site.com/x.html'))
+    assert.equal(url('nonsense'), file('nonsense'))
+    for (const address of [
+      'localhost:3000',
+      'localhost/x.html',
+      'example.com',
+      'example.com/docs/x.html',
+      '127.0.0.1:8/x.html',
+      'https://a.com/x.html?q#f',
+    ]) {
+      assert.equal(url(address), address)
+    }
+    assert.equal(wantedFrom({ url: 'docs/my page.html?a=1' }, directory).title, 'my page.html')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })
 
 test('/tgk picks the kind from the file name', () => {
@@ -84,6 +122,7 @@ test('functions written as JSON strings are rejected, and ordinary text is not',
     () => reject({ series: [{ label: { formatter: 'function (p) { return p }' } }] }),
     /series\[0\]\.label\.formatter/,
   )
+  assert.throws(() => reject({ dataZoom: [{ labelFormatter: '(v) => v' }] }), /dataZoom\[0\]\.labelFormatter/)
   reject({ title: { text: 'React => Vue' }, yAxis: { axisLabel: { formatter: '{value} ms' } }, xAxis: { data: ['x => y'] } })
 })
 
@@ -110,6 +149,23 @@ test('bad settings are reported and the good ones kept', () => {
   assert.equal(parseConfig([]).problems.length, 1)
 })
 
+test('a mistake in the settings never turns off a safeguard', () => {
+  const strict = { ...DEFAULTS, install: 'never', confirm: 'always' }
+  assert.deepEqual(parseConfig({ confirm: 'Always' }).config, { ...DEFAULTS, confirm: 'always' })
+  assert.deepEqual(parseConfig({ install: false }).config, { ...DEFAULTS, install: 'never' })
+  assert.deepEqual(parseConfig([]).config, strict)
+  const directory = mkdtempSync(join(tmpdir(), 'pi-tgk-config-'))
+  try {
+    assert.deepEqual(loadConfig(directory), { config: DEFAULTS, problems: [] })
+    writeFileSync(join(directory, 'tgk.json'), '{"confirm":"always","install":"never",}')
+    const { config, problems } = loadConfig(directory)
+    assert.deepEqual(config, strict)
+    assert.match(problems[0]!, /isn't valid JSON/)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('keys translate for the renderer', () => {
   const plain = { ctrl: false, shift: false, alt: false }
   assert.deepEqual(keyFrom('a'), { key: 'a', ...plain })
@@ -120,6 +176,95 @@ test('keys translate for the renderer', () => {
   assert.deepEqual(keyFrom('\x1b[5~'), { key: 'pageup', ...plain })
   assert.deepEqual(keyFrom('\x12'), { key: 'r', ...plain, ctrl: true })
   assert.deepEqual(keyFrom('\x1b[1;3D'), { key: 'left', ...plain, alt: true })
+  assert.equal(keyFrom('\x1b[E'), undefined)
+})
+
+function fullScreen(view: object) {
+  const sent: Array<Record<string, any>> = []
+  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text }
+  const all = {
+    kind: 'chart',
+    status: 'live',
+    page: {},
+    images: { inline: 70000, full: 70001 },
+    cells: { full: { cols: 80, rows: 22 } },
+    ...view,
+  }
+  const component = new FullScreen({
+    view: all,
+    views: { input: (_view: unknown, request: object) => sent.push(request), fitFull() {}, closeFull() {} },
+    screen: { cols: 80, rows: 24, redraw() {}, write() {} },
+    theme,
+    close() {},
+  } as never)
+  const footer = () => component.render(80).at(-1)!
+  footer()
+  return { view: all as Record<string, any>, component, sent, footer }
+}
+
+test('a menu starts at its current value, and again when it is replaced', () => {
+  const items = (selected: number) => [1, 2, 3].map(id => ({ id, label: `o${id}`, selected: id === selected, enabled: true }))
+  const { view, component, sent, footer } = fullScreen({ menu: items(3) })
+  assert.match(footer(), /o3.*3 of 3/)
+  component.handleInput('\r')
+  assert.deepEqual(sent, [{ op: 'menu', item: 3 }])
+  view.menu = items(2)
+  component.handleInput('\r')
+  assert.deepEqual(sent[1], { op: 'menu', item: 2 })
+})
+
+test('the mouse reaches the page only on the picture', () => {
+  const { component, sent } = fullScreen({})
+  const mouse = (code: number, x: number, y: number, end = 'M') => component.handleInput(`\x1b[<${code};${x + 1};${y + 1}${end}`)
+  const kinds = () => sent.splice(0).map(request => request.kind ?? request.op)
+  mouse(0, 5, 23)
+  mouse(0, 5, 23, 'm')
+  mouse(64, 5, 23)
+  mouse(0, 5, 0)
+  mouse(0, 5, 0, 'm')
+  assert.deepEqual(kinds(), [])
+  mouse(35, 5, 22)
+  mouse(35, 5, 23)
+  mouse(35, 6, 23)
+  assert.deepEqual(kinds(), ['move', 'leave'])
+  // A drag may end outside, or the page would think the button is still down.
+  mouse(0, 5, 22)
+  mouse(32, 5, 23)
+  mouse(0, 5, 23, 'm')
+  assert.deepEqual(kinds(), ['press', 'move', 'release', 'leave'])
+})
+
+test('sideways scrolling and extra mouse buttons are not mistaken for others', () => {
+  const { component, sent } = fullScreen({})
+  for (const code of [64, 65, 66, 67, 128, 129]) component.handleInput(`\x1b[<${code};6;6M`)
+  assert.deepEqual(
+    sent.map(({ op, dx, dy }) => [op, dx, dy]),
+    [
+      ['wheel', 0, -3],
+      ['wheel', 0, 3],
+      ['wheel', -3, 0],
+      ['wheel', 3, 0],
+    ],
+  )
+})
+
+test('emoji that arrive in halves are sent whole', () => {
+  const { view, component, sent } = fullScreen({})
+  for (const half of '😀'.split('')) component.handleInput(half)
+  component.handleInput('a')
+  assert.deepEqual(sent, [
+    { op: 'text', text: '😀' },
+    { op: 'key', key: 'a', ctrl: false, shift: false, alt: false },
+  ])
+  view.dialog = { kind: 'prompt', message: '', answer: '' }
+  for (const half of '😀'.split('')) component.handleInput(half)
+  assert.equal(view.dialog.answer, '😀')
+})
+
+test('a long dialog message leaves room for the answer and the keys', () => {
+  const { footer } = fullScreen({ dialog: { kind: 'prompt', message: 'Where to? '.repeat(20), answer: 'staging' } })
+  assert.match(footer(), /^Where to\?.*staging▏.*Esc to cancel/)
+  assert.equal(visibleWidth(footer()), 80)
 })
 
 test('page text cannot carry escape sequences', () => {

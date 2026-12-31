@@ -37,6 +37,7 @@ async function load({ mode = 'fullscreen', config = {}, term = 'ghostty' } = {})
   const shortcuts: string[] = []
   const notices: string[] = []
   const written: string[] = []
+  let queries = 0
   let renderer: Handler = () => {}
   let background = { r: 30, g: 30, b: 46 }
   const theme = { appearance: 'dark', fg: (_color: string, text: string) => text, bold: (text: string) => text }
@@ -44,7 +45,10 @@ async function load({ mode = 'fullscreen', config = {}, term = 'ghostty' } = {})
     mode,
     requestRender() {},
     terminal: { rows: 40, columns: 100, write: (data: string) => written.push(data) },
-    queryTerminalColors: async () => ({ background }),
+    queryTerminalColors: async () => {
+      queries += 1
+      return { background }
+    },
   }
   let widget: Component | undefined
   let overlay: { component: Component & { dispose(): void }; done: () => void } | undefined
@@ -107,6 +111,7 @@ async function load({ mode = 'fullscreen', config = {}, term = 'ghostty' } = {})
     entry: (value: unknown) => renderer(value, { expanded: false }, theme) as Component,
     overlay: () => overlay,
     widget: () => widget!,
+    queries: () => queries,
     setBackground: (color: typeof background) => {
       background = color
     },
@@ -221,7 +226,7 @@ test('a resumed session shows the picture again, even from loosely typed argumen
   const result = await pi.show({ chart: {}, title: '2024' })
   await pi.events.get('session_shutdown')!({ reason: 'reload' })
   const again = await load({ config: { tgPath: '/nope' } })
-  const card = again.draw(result, { chart: {}, title: 2024 })
+  const card = again.draw(result, { chart: {}, title: 2024, url: null, height: null })
   assert.match(card.render(100)[0]!, /2024.*click to load/)
   // Its picture isn't in this cache, so the empty box goes away.
   await until(() => card.render(100).length === 1)
@@ -241,6 +246,44 @@ test('charts follow the terminal from dark to light', async () => {
   pi.theme.appearance = 'light'
   pi.widget().invalidate()
   await until(() => themes().at(-1) === '#ffffff')
+})
+
+test('the terminal is never asked for its colors once pi stops reading the replies', async t => {
+  process.env.FAKE_TG = 'slow-exit'
+  const pi = await load()
+  await until(() => pi.queries() === 1)
+  await pi.show({ chart: {} })
+  // pi's own TUI has stopped, but another extension's session_shutdown handler is still running.
+  const paused = t.mock.method(process.stdin, 'isPaused', () => true)
+  pi.widget().invalidate()
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.equal(pi.queries(), 1)
+  paused.mock.restore()
+  // Leaving fullscreen mode invalidates the widget just before session_shutdown, and the renderer takes its time.
+  pi.widget().invalidate()
+  const started = Date.now()
+  const closing = pi.events.get('session_shutdown')!({ reason: 'quit' })
+  pi.widget().invalidate()
+  await closing
+  assert.ok(Date.now() - started > 150, 'the renderer was too quick to show the problem')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.equal(pi.queries(), 1)
+})
+
+test('on quitting, pictures are sent after everything else pi prints', async t => {
+  const pi = await load()
+  await pi.show({ chart: {} })
+  await until(() => pi.requests().some(request => request.op === 'ack'))
+  const known = process.listeners('exit')
+  await pi.events.get('session_shutdown')!({ reason: 'quit' })
+  const added = process.listeners('exit').filter(listener => !known.includes(listener))
+  assert.equal(added.length, 1)
+  process.off('exit', added[0]!)
+  const out: string[] = []
+  const write = t.mock.method(process.stdout, 'write', ((data: string) => out.push(data) > 0) as never)
+  added[0]!(0)
+  write.mock.restore()
+  assert.match(out.join(''), /\x1b_Ga=T/)
 })
 
 test('/tgk shows files, and reports trouble without escape sequences', async () => {

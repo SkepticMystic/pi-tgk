@@ -1,5 +1,7 @@
 # Publishes the version in package.json, using npm trusted publishing (no token).
-# Set it up on npmjs.com under the package's settings: this repository, release.yml, environment "npm".
+# npm needs the package to exist first, so publish the first version, and create its GitHub release, by hand.
+# Then set this up on npmjs.com under the package's settings: this repository, release.yml, environment
+# "npm", with `npm publish` allowed. npm drops the setup if nothing is published with it within 2 days.
 name: Release
 on:
   workflow_dispatch:
@@ -18,6 +20,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm ci
       - run: npm publish
-      - run: gh release create "v$(node -p 'require("./package.json").version')" --generate-notes
+      - run: gh release create "v$(node -p 'require("./package.json").version')" --generate-notes --target "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}

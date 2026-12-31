@@ -25,6 +25,7 @@ const MOUSE_OFF = '\x1b[?1006l\x1b[?1003l\x1b[?1000l'
 
 export type Key = { key: string; ctrl: boolean; shift: boolean; alt: boolean }
 type Button = { label: string; dim?: boolean; press: () => void }
+type Spot = Pick<TuiMouseEvent, 'x' | 'y' | 'shift' | 'alt' | 'ctrl'>
 
 export class FullScreen implements Component {
   readonly capturesViewportInput = true
@@ -36,7 +37,14 @@ export class FullScreen implements Component {
   readonly #ownsMouse: boolean
   #hits: Array<{ from: number; to: number; press: () => void }> = []
   #choice = 0
+  /** The menu that `#choice` belongs to. */
+  #menu: View['menu']
   #offset = { x: 0, y: 0 }
+  /** Whether the page has the pointer, and whether a button pressed on it is still down. */
+  #inside = false
+  #pressed = false
+  /** The first half of a character that takes two UTF-16 units. */
+  #half = ''
 
   constructor(options: { view: View; views: Views; screen: Screen; theme: Theme; close: () => void }) {
     this.#view = options.view
@@ -128,11 +136,16 @@ export class FullScreen implements Component {
 
   #footer(width: number): string {
     const theme = this.#theme
+    this.#trackMenu()
     const { dialog, menu, hover, failure, natural, kind, status } = this.#view
     if (dialog !== undefined) {
-      const answer = dialog.kind === 'prompt' ? ` ${theme.bold(`${printable(dialog.answer)}▏`)}` : ''
+      // The page chooses how long the message is, so it gets what the answer and the keys leave over.
+      const typed = [...printable(dialog.answer)].slice(-Math.max(1, Math.floor(width / 4))).join('')
+      const answer = dialog.kind === 'prompt' ? ` ${theme.bold(`${typed}▏`)}` : ''
       const keys = dialog.kind === 'alert' ? 'Enter to continue' : 'Enter for OK · Esc to cancel'
-      return pad(`${theme.fg('warning', printable(dialog.message))}${answer}  ${theme.fg('dim', keys)}`, width)
+      const rest = `${answer}  ${theme.fg('dim', keys)}`
+      const message = truncateToWidth(printable(dialog.message), Math.max(0, width - visibleWidth(rest)), '…')
+      return pad(`${theme.fg('warning', message)}${rest}`, width)
     }
     if (menu !== undefined) {
       const item = menu[this.#choice]
@@ -158,6 +171,15 @@ export class FullScreen implements Component {
     return pad(theme.fg('dim', hint), width)
   }
 
+  /** A menu opens on its current value. */
+  #trackMenu(): void {
+    const { menu } = this.#view
+    if (menu !== this.#menu) {
+      this.#menu = menu
+      this.#choice = Math.max(0, menu?.findIndex(item => item.selected) ?? 0)
+    }
+  }
+
   #history(delta: number): void {
     this.#views.input(this.#view, { op: 'history', delta })
   }
@@ -173,6 +195,15 @@ export class FullScreen implements Component {
     if (isKeyRelease(data)) {
       return
     }
+    // pi delivers typed text one UTF-16 unit at a time, so half an emoji waits for the other half.
+    if (/^[\ud800-\udbff]$/.test(data)) {
+      this.#half = data
+      return
+    }
+    if (/^[\udc00-\udfff]$/.test(data)) {
+      data = this.#half + data
+    }
+    this.#half = ''
     const mouse = SGR_MOUSE.exec(data)
     if (mouse !== null) {
       this.#rawMouse(Number(mouse[1]), Number(mouse[2]) - 1, Number(mouse[3]) - 1, mouse[4] === 'm')
@@ -188,8 +219,8 @@ export class FullScreen implements Component {
     } else if (pasted !== undefined) {
       this.#views.input(this.#view, { op: 'text', text: pasted })
     } else if (pressed !== undefined && !this.#shortcut(pressed)) {
-      // Input methods can deliver several characters at once.
-      const typed = [...pressed.key].length > 1 && !/^[a-z0-9]+$/.test(pressed.key)
+      // Emoji, or several characters at once from an input method.
+      const typed = pressed.key.length > 1 && !/^[a-z0-9]+$/.test(pressed.key)
       this.#views.input(this.#view, typed ? { op: 'text', text: pressed.key } : { op: 'key', ...pressed })
     }
     this.#screen.redraw()
@@ -233,11 +264,11 @@ export class FullScreen implements Component {
   }
 
   #menuKey(count: number, pressed: Key | undefined): void {
+    this.#trackMenu()
     const key = pressed?.key
     if (key === 'return' || key === 'escape') {
       const item = key === 'return' ? this.#view.menu?.[this.#choice]?.id : undefined
       this.#view.menu = undefined
-      this.#choice = 0
       this.#views.input(this.#view, { op: 'menu', item })
     } else if (count > 0 && (key === 'down' || key === 'right' || key === 'tab')) {
       this.#choice = (this.#choice + 1) % count
@@ -254,22 +285,64 @@ export class FullScreen implements Component {
       this.#hits.find(({ from, to }) => event.x >= from && event.x < to)?.press()
       return { handled: true }
     }
-    const { shift, alt, ctrl } = event
-    // Aim at the middle of the cell; the terminal doesn't report anything finer.
-    const at = { x: event.x - this.#offset.x + 0.5, y: event.y - 1 - this.#offset.y + 0.5, shift, alt, ctrl }
     if (event.type === 'wheel') {
-      this.#views.input(this.#view, { op: 'wheel', ...at, dx: 0, dy: event.wheelDelta ?? 0 })
+      this.#wheel(event, 0, event.wheelDelta ?? 0)
     } else {
-      const kind = event.type === 'press' || event.type === 'release' ? event.type : 'move'
-      const button = event.button === 'none' ? 'left' : event.button
+      this.#pointer(event)
+    }
+    return { handled: true, capture: event.type === 'press' && this.#pressed, render: false }
+  }
+
+  /** Where the pointer is on the picture, in cells, and whether it's on it at all. */
+  #aim({ x, y, shift, alt, ctrl }: Spot): { inside: boolean; at: Spot } {
+    const { cols, rows } = this.#view.cells.full ?? { cols: 0, rows: 0 }
+    const col = x - this.#offset.x
+    const row = y - 1 - this.#offset.y
+    return {
+      inside: col >= 0 && col < cols && row >= 0 && row < rows,
+      // Aim at the middle of the cell; the terminal doesn't report anything finer.
+      at: { x: col + 0.5, y: row + 0.5, shift, alt, ctrl },
+    }
+  }
+
+  #wheel(spot: Spot, dx: number, dy: number): void {
+    const { inside, at } = this.#aim(spot)
+    if (inside) {
+      this.#views.input(this.#view, { op: 'wheel', ...at, dx, dy })
+    }
+  }
+
+  // The renderer moves positions outside the page to its edge, so a click on the status line would land there.
+  // Only a drag that started on the page may leave it.
+  #pointer(event: TuiMouseEvent): void {
+    const { inside, at } = this.#aim(event)
+    const kind = event.type === 'press' || event.type === 'release' ? event.type : 'move'
+    const button = event.button === 'none' ? 'left' : event.button
+    const dragging = this.#pressed
+    if (kind !== 'move') {
+      this.#pressed = kind === 'press' && inside
+    }
+    if (kind === 'release' ? dragging : inside || (kind === 'move' && dragging)) {
       this.#views.input(this.#view, { op: 'pointer', kind, button, ...at })
     }
-    return { handled: true, capture: event.type === 'press', render: false }
+    if (this.#inside && !inside && !this.#pressed) {
+      this.#views.input(this.#view, { op: 'pointer', kind: 'leave', ...at })
+    }
+    this.#inside = inside || this.#pressed
   }
 
   #rawMouse(code: number, x: number, y: number, released: boolean): void {
+    if ((code & 128) !== 0) {
+      // Extra buttons such as back and forward; the low bits would make them a left or middle click.
+      return
+    }
     const button = (['left', 'middle', 'right', 'none'] as const)[code & 3] ?? 'none'
     const wheel = (code & 64) !== 0
+    if (wheel && (code & 2) !== 0) {
+      const held = { shift: (code & 4) !== 0, alt: (code & 8) !== 0, ctrl: (code & 16) !== 0 }
+      this.#wheel({ x, y, ...held }, (code & 1) === 0 ? -3 : 3, 0)
+      return
+    }
     this.handleMouse({
       type: wheel ? 'wheel' : (code & 32) !== 0 ? 'move' : released ? 'release' : 'press',
       button: wheel ? 'none' : button,
@@ -309,6 +382,10 @@ export function keyFrom(data: string): Key | undefined {
     name = name.slice(match[0].length)
   }
   const key = name.toLowerCase()
+  if (key === 'clear') {
+    // Keypad 5 without NumLock. The renderer doesn't know it and would type the word.
+    return undefined
+  }
   return { key: key === 'enter' ? 'return' : key, ...held }
 }
 

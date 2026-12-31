@@ -1,6 +1,6 @@
 # Third-party notices
 
-Parts of `src/specs.ts` (the function-in-JSON check and view sizing), `src/views.ts` (view lifecycle), `src/install.ts` and `skills/tgk-visualize/SKILL.md` are adapted from [tgk-claude](https://github.com/terminal-graphics/tgk-claude):
+Parts of `src/specs.ts` (the function-in-JSON check and view sizing), `src/views.ts` (view lifecycle), `src/renderer.ts`, `src/tools.ts`, `src/fullscreen.ts`, `src/install.ts` and `skills/tgk-visualize/SKILL.md` are adapted from [tgk-claude](https://github.com/terminal-graphics/tgk-claude):
 
 > MIT License
 > 

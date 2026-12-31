@@ -19,7 +19,7 @@ export type Graphics = {
 }
 
 export type Environment = Readonly<Record<string, string | undefined>>
-export type TmuxInfo = { client: string; passthrough: boolean }
+export type TmuxInfo = { client: string; passthrough: 'off' | 'on' | 'all' }
 
 // Terminals known to draw Unicode placeholders. WezTerm, for one, supports Kitty graphics without them.
 function terminalOf(env: Environment): string | undefined {
@@ -28,9 +28,10 @@ function terminalOf(env: Environment): string | undefined {
   // Multiplexing apps come first: variables from the terminal around them can leak in.
   if (env.HC_TERMINAL_ID || program === 'herdr') return 'Herdr'
   if (env.CMUX_SURFACE_ID) return 'cmux'
-  if (program === 'rex') return 'Rex'
+  // tmux gives the name the terminal reports for itself, with its version: "iTerm2 3.6.1 xterm-256color".
+  if (/^rex\b/.test(program)) return 'Rex'
   if (program === 'ghostty' || term.includes('ghostty')) return 'Ghostty'
-  if (program === 'iterm.app' || env.LC_TERMINAL?.toLowerCase() === 'iterm2') return 'iTerm2'
+  if (/^iterm(?:2|\.app)\b/.test(program) || env.LC_TERMINAL?.toLowerCase() === 'iterm2') return 'iTerm2'
   if (term.includes('kitty')) return 'kitty'
   return undefined
 }
@@ -43,8 +44,8 @@ export function chooseGraphics(env: Environment, config: Pick<Config, 'graphics'
   if (config.graphics === 'off') {
     return none('turned off by the "graphics" setting')
   }
-  if (inTmux && !tmux.passthrough) {
-    return none('tmux blocks graphics; run: tmux set -g allow-passthrough on')
+  if (inTmux && tmux.passthrough === 'off') {
+    return none('tmux blocks graphics; run: tmux set -g allow-passthrough all')
   }
   if (!inTmux && (env.ZELLIJ || env.STY)) {
     return none('Zellij and screen don’t pass graphics through')
@@ -53,8 +54,10 @@ export function chooseGraphics(env: Environment, config: Pick<Config, 'graphics'
     return none('not known to draw Unicode placeholders; set "graphics": "on" to try anyway')
   }
   const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY)
+  // With "on", tmux drops what a hidden window sends and says nothing.
+  const lossy = tmux?.passthrough === 'on' ? '; tmux loses pictures sent while its window is hidden, unless allow-passthrough is "all"' : ''
   if (config.transport !== 'auto') {
-    return { mode: config.transport, tmux: inTmux, terminal: name, reason: 'set by "transport"' }
+    return { mode: config.transport, tmux: inTmux, terminal: name, reason: `set by "transport"${lossy}` }
   }
   // A frame in shared memory leaks if the terminal never reads it, so use it only where it's known to work.
   const local = !remote && !inTmux && (terminal === 'Ghostty' || terminal === 'kitty')
@@ -62,7 +65,7 @@ export function chooseGraphics(env: Environment, config: Pick<Config, 'graphics'
     mode: local ? 'shm' : 'png',
     tmux: inTmux,
     terminal: name,
-    reason: local ? 'local terminal' : remote ? 'over SSH' : 'inline pixels',
+    reason: `${local ? 'local terminal' : remote ? 'over SSH' : 'inline pixels'}${lossy}`,
   }
 }
 
@@ -85,7 +88,7 @@ export async function detectGraphics(
     ask(['display-message', '-p', ...pane, '#{client_termtype} #{client_termname}']),
     ask(['show-options', '-Apv', ...pane, 'allow-passthrough']),
   ])
-  return chooseGraphics(env, config, { client, passthrough: passthrough === 'on' || passthrough === 'all' })
+  return chooseGraphics(env, config, { client, passthrough: passthrough === 'on' || passthrough === 'all' ? passthrough : 'off' })
 }
 
 export class Screen {

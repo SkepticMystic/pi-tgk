@@ -102,26 +102,31 @@ export async function show(
   ctx: ExtensionContext,
 ): Promise<Result> {
   const wanted = wantedFrom(input, ctx.cwd)
-  await approve(host, wanted, wanted.spec.url, ctx)
+  await approve(host, wanted, wanted.spec.url, signal, ctx)
   const { views } = host
   const view = views.create(wanted)
   const report = (progress?: string) => onUpdate?.({ content: [], details: { view: view.id, progress } })
   report()
-  return views.using(view, async () => {
-    host.progress.add(report)
-    try {
-      await views.run(view, signal)
-    } catch (error) {
-      view.status = 'failed'
-      view.failure = (error as Error).message
-      throw error
-    } finally {
-      host.progress.delete(report)
-    }
-    report()
-    const outcome = await views.settle(view, SETTLE_MS, signal)
-    return answer(host, view, outcome, input.look === true, ctx, 'Shown')
-  })
+  try {
+    return await views.using(view, async () => {
+      host.progress.add(report)
+      try {
+        await views.run(view, signal)
+      } catch (error) {
+        view.status = 'failed'
+        view.failure = (error as Error).message
+        throw error
+      } finally {
+        host.progress.delete(report)
+      }
+      report()
+      const outcome = await views.settle(view, SETTLE_MS, signal)
+      return answer(host, view, outcome, input.look === true, signal, ctx, 'Shown')
+    })
+  } catch (error) {
+    views.forget(view)
+    throw error
+  }
 }
 
 export async function update(
@@ -147,16 +152,21 @@ export async function update(
     throw new Error(`url and reload only work on pages, and this view is ${KIND_NAMES[view.kind]}.`)
   }
   rejectFunctionText(input.option, 'option', `call ${SHOW} again with JavaScript`)
+  rejectFunctionText(input.append, 'append', `call ${SHOW} again with JavaScript`)
   let url: string | undefined
   if (input.url !== undefined) {
     const wanted = wantedFrom({ url: input.url }, ctx.cwd)
     url = wanted.spec.url
-    await approve(host, wanted, url, ctx)
+    await approve(host, wanted, url, signal, ctx)
   }
   return views.using(view, async () => {
     await views.run(view, signal)
     await views.settle(view, SETTLE_MS, signal)
+    if (signal?.aborted) {
+      throw new Error('Cancelled.')
+    }
     const before = view.errorCount
+    const updates = view.updates.length
     view.settled = false
     if (input.option !== undefined) {
       views.updateChart(view, input.option as Record<string, unknown>)
@@ -166,26 +176,38 @@ export async function update(
     }
     if (url !== undefined) {
       views.input(view, { op: 'navigate', url })
-      if (view.kind === 'page') {
-        view.spec = { ...view.spec, url }
-      }
+      // An HTML document becomes a page here, or it would come back when the view runs again.
+      const { zoom } = view.spec
+      view.kind = 'page'
+      view.spec = { url, ...(zoom === undefined ? {} : { zoom }) }
+      view.caption = undefined
     } else if (input.reload === true) {
       views.input(view, { op: 'reload' })
     }
     const outcome = await views.settle(view, SETTLE_MS, signal)
+    if (outcome.failed !== undefined) {
+      views.undoUpdates(view, updates)
+    }
     const fresh = view.errorCount - before
     return answer(
       host,
       view,
       { ...outcome, errors: fresh > 0 ? outcome.errors.slice(-fresh) : [] },
       input.look === true,
+      signal,
       ctx,
       'Updated',
     )
   })
 }
 
-async function approve(host: Host, wanted: Wanted, url: string | undefined, ctx: ExtensionContext): Promise<void> {
+async function approve(
+  host: Host,
+  wanted: Wanted,
+  url: string | undefined,
+  signal: AbortSignal | undefined,
+  ctx: ExtensionContext,
+): Promise<void> {
   const ask = host.confirm === 'always' || (host.confirm === 'remote' && url !== undefined && isRemote(url))
   if (!ask || host.approved) {
     return
@@ -194,15 +216,21 @@ async function approve(host: Host, wanted: Wanted, url: string | undefined, ctx:
     throw new Error('Showing this needs the user\'s approval (the "confirm" setting), and nobody is here to give it.')
   }
   const what = printable(url ?? wanted.title ?? KIND_NAMES[wanted.kind])
-  const choice = await ctx.ui.select(`Show ${KIND_NAMES[wanted.kind].toLowerCase()}: ${what}?`, [
-    'Show',
-    'Show, and stop asking this session',
-    "Don't show",
-  ])
+  const choice = await ctx.ui.select(
+    `Show ${KIND_NAMES[wanted.kind].toLowerCase()}: ${what}?`,
+    ['Show', 'Show, and stop asking this session', "Don't show"],
+    { signal },
+  )
+  if (signal?.aborted) {
+    throw new Error('Cancelled.')
+  }
   if (choice === undefined || choice === "Don't show") {
     throw new Error('The user chose not to show this.')
   }
-  host.approved = choice !== 'Show'
+  // Parallel calls ask at the same time, so a plain "Show" must not undo another call's answer.
+  if (choice !== 'Show') {
+    host.approved = true
+  }
 }
 
 async function answer(
@@ -210,6 +238,7 @@ async function answer(
   view: View,
   outcome: Outcome,
   look: boolean,
+  signal: AbortSignal | undefined,
   ctx: ExtensionContext,
   verb: string,
 ): Promise<Result> {
@@ -245,7 +274,7 @@ async function answer(
   const details: Details = { view: view.id, cells: view.cells.inline }
   const content: Result['content'] = []
   if (look || !inTerminal) {
-    const png = await views.snapshot(view, LOOK_WIDTH, LOOK_MS)
+    const png = await views.snapshot(view, LOOK_WIDTH, LOOK_MS, signal)
     const file = png === undefined ? undefined : await save(host, view, png)
     if (file === undefined || png === undefined) {
       lines.push("Couldn't capture a picture of it yet.")

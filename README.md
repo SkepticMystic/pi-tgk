@@ -32,12 +32,12 @@ Or show something yourself:
 | `/tgk report.html` | Shows a file: a page, an image, or an [ECharts](https://echarts.apache.org) option in `.json` or `.js` |
 | `/tgk localhost:3000` | Shows a web page |
 | `/tgk open` | Picks a view to open full screen |
-| `/tgk status` | Checks the terminal and the renderer |
+| `/tgk status` | Checks the terminal and the renderer, downloading it if needed |
 | `/tgk stop` | Freezes every view and stops the renderer |
 
 **To open a view full screen**, click it, or press `Ctrl+Alt+G` for the latest one. Clicking works in pi's fullscreen mode; in regular mode, use the shortcut or `/tgk open`. `Esc` returns.
 
-On pages, `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctrl+-`, `Ctrl++` and `Ctrl+0` zoom.
+On pages, `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctrl+-`, `Ctrl++` and `Ctrl+0` zoom. Ghostty and some other terminals keep those zoom keys for their own font size; use the `−` and `+` buttons in the toolbar there.
 
 ## What the model gets
 
@@ -51,7 +51,7 @@ Errors from the chart or page come back in the result. With `look: true` the mod
 ## Requirements
 
 - **pi** 1.12 or later. Older versions haven't been tested.
-- **macOS** on Apple silicon, or **Linux** on x86-64 with glibc 2.39 or later. On anything else, [build `tg` from source](https://github.com/terminal-graphics/tgk#building-from-source) and set `tgPath`.
+- **macOS** 15 or later on Apple silicon, or **Linux** on x86-64 with glibc 2.39 or later. On anything else, [build `tg` from source](https://github.com/terminal-graphics/tgk#building-from-source) and set `tgPath`.
 - **A terminal that draws Kitty graphics with Unicode placeholders**: Ghostty, kitty, iTerm2, Rex, cmux or Herdr.
 
 Only Ghostty 1.3 on Linux has been tested with pi-tgk so far. The others are [supported by tgk itself](https://github.com/terminal-graphics/tgk/blob/main/docs/compatibility.md); reports are welcome.
@@ -60,7 +60,7 @@ Only Ghostty 1.3 on Linux has been tested with pi-tgk so far. The others are [su
 
 **SSH** works, with frames sent as PNGs at whatever rate the connection allows.
 
-**tmux** needs `set -g allow-passthrough on` and 24-bit color. It hasn't been tested yet.
+**tmux** needs `set -g allow-passthrough all` and 24-bit color. Versions without `all` can use `on`, but then lose pictures drawn while pi's window is hidden. It hasn't been tested yet.
 
 ## Settings
 
@@ -68,7 +68,7 @@ Optional, in `~/.pi/agent/tgk.json`. Run `/reload` after editing.
 
 | Setting | Default | |
 |---|---|---|
-| `tgPath` | `""` | Your own `tg` binary |
+| `tgPath` | `""` | Your own `tg` binary: an absolute path, or one starting with `~/` |
 | `install` | `"auto"` | `"never"` turns off the download |
 | `graphics` | `"auto"` | `"on"` to try an unrecognized terminal, `"off"` for still pictures |
 | `transport` | `"auto"` | `"shm"` (shared memory, local only) or `"png"` |
@@ -79,6 +79,8 @@ Optional, in `~/.pi/agent/tgk.json`. Run `/reload` after editing.
 | `shortcut` | `"ctrl+alt+g"` | Opens the latest view. `""` turns it off |
 
 There are no project settings, because `tgPath` names a program to run.
+
+A mistake never loosens `install` or `confirm`: an invalid value counts as `"never"` for `install` and `"always"` for `confirm`, and a file that can't be read counts as both.
 
 ## Privacy and security
 

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
 import type { TUI } from '@earendil-works/pi-tui'
+import { Card } from '../src/card.ts'
 import { Screen } from '../src/screen.ts'
 import { wantedFrom } from '../src/specs.ts'
 import { attachLooks, type Host, show, update } from '../src/tools.ts'
@@ -111,11 +113,13 @@ test('without a terminal, look returns the picture directly', async () => {
 })
 
 test('failures and page errors reach the model', async () => {
-  const { host } = setup()
+  const { host, views } = setup()
   await assert.rejects(
     show(host, { image: 'missing.png' }, undefined, undefined, tuiContext),
     /Couldn't show the Image: No such file/,
   )
+  // It has no card, so /tgk open and the shortcut must not offer it.
+  assert.deepEqual(views.list(), [])
   const { content } = await show(host, { html: '<script>throw 1</script>' }, undefined, undefined, tuiContext)
   assert.match((content[0] as { text: string }).text, /Errors reported while rendering:\n- boom/)
 })
@@ -286,6 +290,116 @@ test('a new renderer process is told about earlier updates', async () => {
       .filter(op => op === 'open' || op === 'update'),
     ['open', 'update', 'open', 'update'],
   )
+})
+
+test('an update that failed is not applied again by a retry', async () => {
+  const { host, requests } = setup()
+  const attempt = async (fake: string, error: RegExp) => {
+    const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
+    const change = (option: object) => update(host, { view: details.view!, option }, undefined, tuiContext)
+    await change({ n: 1 })
+    await assert.rejects(change({ n: 2, fake }), error)
+    await change({ n: 3 })
+    const sent = () =>
+      requests()
+        .filter(({ view, op }) => view === details.view && ['open', 'close', 'update'].includes(op))
+        .map(({ op, update }) => update?.n ?? op)
+    await until(() => sent().at(-1) === 3)
+    return sent()
+  }
+  assert.deepEqual(await attempt('crash', /exited with code 3/), ['open', 1, 2, 'open', 1, 3])
+  // The renderer survives this one, along with its own record of the changes.
+  assert.deepEqual(await attempt('fatal', /bad update/), ['open', 1, 2, 'close', 'open', 1, 3])
+})
+
+test('an HTML view sent to a page stays there when it runs again', async () => {
+  const { views, host, requests } = setup()
+  const { details } = await show(host, { html: '<p>old</p>', zoom: 2 }, undefined, undefined, tuiContext)
+  await update(host, { view: details.view!, url: 'localhost:3000' }, undefined, tuiContext)
+  const view = views.get(details.view!)!
+  views.freeze(view)
+  await views.run(view)
+  await until(() => requests().filter(({ op }) => op === 'open').length === 2)
+  assert.deepEqual(requests().findLast(({ op }) => op === 'open').spec, { url: 'localhost:3000', zoom: 2 })
+})
+
+test('cancelling skips the picture and any change not yet made', async () => {
+  const { host, requests } = setup()
+  const cancel = new AbortController()
+  const showing = show(host, { chart: { fake: 'slow' }, look: true }, cancel.signal, undefined, tuiContext)
+  await until(() => requests().some(({ op }) => op === 'open'))
+  cancel.abort()
+  const { details } = await showing
+  const again = new AbortController()
+  const updating = update(host, { view: details.view!, option: {} }, again.signal, tuiContext)
+  setTimeout(() => again.abort(), 20)
+  await assert.rejects(updating, /Cancelled/)
+  assert.ok(!requests().some(({ op }) => op === 'snapshot' || op === 'update'))
+})
+
+test('one parallel answer does not undo another', async () => {
+  const { host } = setup()
+  host.confirm = 'always'
+  const answers = ['Show, and stop asking this session', 'Show']
+  const asking = { cwd: '/w', mode: 'tui', hasUI: true, ui: { select: async () => answers.shift() } } as never
+  await Promise.all([1, 2].map(() => show(host, { chart: {} }, undefined, undefined, asking)))
+  assert.equal(host.approved, true)
+})
+
+test('a view that runs again after a crash no longer reports it', async () => {
+  const { views, host } = setup()
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext)
+  await assert.rejects(show(host, { url: 'crash' }, undefined, undefined, tuiContext), /exited/)
+  const view = views.get(details.view!)!
+  assert.match(view.hover!, /exited with code 3/)
+  await views.openFull(view, { cols: 100, rows: 38 })
+  assert.equal(view.hover, undefined)
+})
+
+test('resizing does not count as using a view, and leaves full screen alone', async () => {
+  const { views, host, requests } = setup()
+  const ids: string[] = []
+  for (let count = 0; count < 2; count += 1) {
+    ids.push((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)
+  }
+  const [first, second] = ids.map(id => views.get(id)!)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await update(host, { view: first!.id, option: {} }, undefined, tuiContext)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  views.fitInline(first!, 80)
+  views.fitInline(second!, 80)
+  await until(() => requests().filter(({ op }) => op === 'resize').length === 2)
+  assert.equal(views.list()[0], first)
+  views.fitInline(first!, 60)
+  await views.openFull(first!, { cols: 100, rows: 38 })
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.deepEqual(first!.sent, { cols: 100, rows: 38, place: 'full' })
+})
+
+test('a card keeps its title when a settled page changes its own', async () => {
+  const { views, screen, host } = setup()
+  const { details } = await show(host, { url: 'localhost/ticking' }, undefined, undefined, tuiContext)
+  const view = views.get(details.view!)!
+  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as never
+  const card = new Card({ view, views, screen, theme, shortcut: '', onOpen() {} })
+  await until(() => view.page.title === 'Inbox')
+  const [before] = card.render(80)
+  assert.match(before!, /Inbox/)
+  await until(() => view.page.title === '(1) Inbox')
+  assert.equal(card.render(80)[0], before)
+})
+
+test('running out of file descriptors is an error, not a crash', () => {
+  const script = `
+    import { openSync } from 'node:fs'
+    import { Renderer } from ${JSON.stringify(join(import.meta.dirname, '../src/renderer.ts'))}
+    const no = () => {}
+    const locate = async () => { try { for (;;) openSync('/dev/null') } catch { return process.execPath } }
+    const renderer = new Renderer({ locate, cacheDirectory: '/tmp', onReady: no, onEvent: no, onDown: no })
+    await renderer.start().catch(error => console.log(error.message, renderer.running))`
+  const limited = 'ulimit -n 64; exec "$0" --input-type=module -e "$1"'
+  const out = execFileSync('sh', ['-c', limited, process.execPath, script], { encoding: 'utf8', timeout: 8000 })
+  assert.match(out, /Couldn't start .*EMFILE false/)
 })
 
 test('a start after a stop is not cancelled by it', async () => {

@@ -36,6 +36,9 @@ export const DEFAULTS: Config = {
   shortcut: 'ctrl+alt+g',
 }
 
+// Used when the file or one of these settings can't be read: a typo must not turn off a safeguard.
+const STRICT = { install: 'never', confirm: 'always' } as const
+
 const CHOICES: { [K in keyof Config]?: readonly string[] } = {
   install: ['auto', 'never'],
   graphics: ['auto', 'on', 'off'],
@@ -54,12 +57,19 @@ export function loadConfig(agentDir: string): { config: Config; problems: string
     text = readFileSync(file, 'utf8')
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
-    return { config: { ...DEFAULTS }, problems: missing ? [] : [`Couldn't read ${file}: ${String(error)}`] }
+    return missing ? { config: { ...DEFAULTS }, problems: [] } : unreadable(`Couldn't read ${file}: ${String(error)}`)
   }
   try {
     return parseConfig(JSON.parse(text))
   } catch (error) {
-    return { config: { ...DEFAULTS }, problems: [`${file} isn't valid JSON: ${(error as Error).message}`] }
+    return unreadable(`${file} isn't valid JSON: ${(error as Error).message}`)
+  }
+}
+
+function unreadable(problem: string): { config: Config; problems: string[] } {
+  return {
+    config: { ...DEFAULTS, ...STRICT },
+    problems: [`${problem} (until it's fixed, pi-tgk asks before showing anything and doesn't download tgk)`],
   }
 }
 
@@ -68,7 +78,7 @@ export function parseConfig(raw: unknown): { config: Config; problems: string[] 
   const config: Record<string, unknown> = { ...DEFAULTS }
   const problems: string[] = []
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return { config: { ...DEFAULTS }, problems: ['tgk.json must contain a JSON object'] }
+    return unreadable('tgk.json must contain a JSON object')
   }
   for (const [key, value] of Object.entries(raw)) {
     if (key === '$schema') {
@@ -80,7 +90,10 @@ export function parseConfig(raw: unknown): { config: Config; problems: string[] 
     }
     const name = key as keyof Config
     const choices = CHOICES[name]
-    if (typeof value !== typeof DEFAULTS[name]) {
+    if (name in STRICT && !choices?.includes(value as string)) {
+      config[name] = STRICT[name as keyof typeof STRICT]
+      problems.push(`"${key}" must be one of: ${choices?.join(', ')} (using "${String(config[name])}" until it's fixed)`)
+    } else if (typeof value !== typeof DEFAULTS[name]) {
       problems.push(`"${key}" must be a ${typeof DEFAULTS[name]}`)
     } else if (choices !== undefined && !choices.includes(value as string)) {
       problems.push(`"${key}" must be one of: ${choices.join(', ')}`)
