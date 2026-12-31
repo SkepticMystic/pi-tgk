@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- The model gets its answer as soon as a view is up. It used to wait for a chart's entry animation to end, and 8 seconds for any page that keeps moving, which it then took to be still loading. Errors that come later show on the card, but no longer reach the model unless it asked to `look`.
+
 ## [0.1.4] - 2026-12-31
 
 - Views can be closed: the model has a `tgk_close` tool, and you have `/tgk close`. A closed view stops, and only its title line stays in the transcript. The model can also stop a view and keep its last picture.

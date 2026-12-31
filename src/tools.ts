@@ -17,7 +17,7 @@ import {
   type Wanted,
   wantedFrom,
 } from "./specs.ts";
-import type { Outcome, View, Views } from "./views.ts";
+import { errorsSince, type Outcome, type View, type Views } from "./views.ts";
 
 export const SHOW = "tgk_show";
 export const UPDATE = "tgk_update";
@@ -314,8 +314,13 @@ async function answer(
     );
   }
   const inTerminal = ctx.mode === "tui";
+  const pictured = look || !inTerminal;
+  const reported = view.errorCount;
+  const png = pictured ? await views.snapshot(view, LOOK_WIDTH, LOOK_MS, signal) : undefined;
+  // The picture waits for a chart's entry animation, so what went wrong during it is known by now.
+  const errors = [...outcome.errors, ...errorsSince(view, reported)];
   const lines: string[] = [];
-  if (!outcome.settled) {
+  if (!outcome.ready) {
     lines.push(`${kind} is still loading (view ${view.id}). It will appear when it's ready.`);
   } else if (inTerminal && host.canDraw()) {
     lines.push(
@@ -332,19 +337,15 @@ async function answer(
     // An unreachable address still loads: as an error page, with a title that says so.
     lines.push(`Page title: ${view.page.title}`);
   }
-  if (outcome.errors.length > 0) {
-    lines.push(
-      `${ERRORS_REPORTED} while rendering:`,
-      ...outcome.errors.map((error) => `- ${error}`),
-    );
+  if (errors.length > 0) {
+    lines.push(`${ERRORS_REPORTED} while rendering:`, ...errors.map((error) => `- ${error}`));
   }
   if (views.engineProblem !== undefined) {
     lines.push(`The browser engine isn't available, so only images work: ${views.engineProblem}`);
   }
   const details: Details = { view: view.id, cells: view.cells.inline };
   const content: Result["content"] = [];
-  if (look || !inTerminal) {
-    const png = await views.snapshot(view, LOOK_WIDTH, LOOK_MS, signal);
+  if (pictured) {
     if (png === undefined) {
       lines.push("Couldn't capture a picture of it yet.");
     } else {

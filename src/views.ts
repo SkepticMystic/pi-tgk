@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { type Cells, newImageId, type Pixels } from "./kitty.ts";
 import { Renderer, type RendererEvent } from "./renderer.ts";
 import type { Screen } from "./screen.ts";
-import { inlineCells, keepsOwnSize, type Wanted } from "./specs.ts";
+import { inlineCells, isPage, keepsOwnSize, type Wanted } from "./specs.ts";
 
 export type Place = "inline" | "full";
 /**
@@ -22,9 +22,22 @@ export type Place = "inline" | "full";
 export type Status = "asleep" | "loading" | "live" | "still" | "failed" | "closed";
 export type Dialog = { kind: "alert" | "confirm" | "prompt"; message: string; answer: string };
 export type MenuItem = { id: number; label: string; selected: boolean; enabled: boolean };
-export type Outcome = { settled: boolean; failed?: string; errors: string[] };
+export type Outcome = { ready: boolean; failed?: string; errors: string[] };
 
 type Activity = "focused" | "visible" | "background";
+
+/** What has arrived from a view since it opened or changed. */
+type Progress = {
+  since: number;
+  /** What arrives before this may still be about the view as it was. */
+  from: number;
+  loaded?: boolean;
+  painted?: boolean;
+  /** It's a chart that was up already, so its next frame shows the change. */
+  updated?: boolean;
+  /** Its page has been given a last moment to stop moving. */
+  waiting?: boolean;
+};
 
 export type View = Wanted & {
   id: string;
@@ -40,7 +53,11 @@ export type View = Wanted & {
   /** Resizes the inline picture once its width stops changing. */
   resizing?: NodeJS.Timeout;
   open: boolean;
+  /** Nothing in it moves any more. Some pages never get there. */
   settled: boolean;
+  /** It shows what it was last asked to, though it may still be moving. Tool calls wait for this. */
+  ready: boolean;
+  progress: Progress;
   page: {
     title?: string;
     url?: string;
@@ -61,7 +78,7 @@ export type View = Wanted & {
   errorCount: number;
   /** How many errors came from what the view shows now. */
   problems: number;
-  /** `problems` when the view last settled. */
+  /** `problems` when the view was last ready or settled. */
   settledProblems: number;
   usedAt: number;
   /** When the inline picture was last on the screen, and whether it is now. Undefined if pi can't say. */
@@ -75,7 +92,7 @@ export type View = Wanted & {
   behind?: boolean;
   /** Counts pictures saved to disk, so a still copy knows when to reload. */
   posters: number;
-  /** The card's title, fixed once the view has settled. */
+  /** The card's title, fixed once the view is ready. */
   caption?: string;
   waiters: Set<() => void>;
   /** Tool calls working on this view, which must not be frozen under them. */
@@ -94,6 +111,10 @@ const TRACK_MS = 250;
 /** How long a view must be out of sight before it slows down, so that it can load and be scrolled past. */
 const HIDDEN_MS = 1000;
 const SETTLE_MS = 8000;
+/** How long a page may go on moving, once it's up, before tool calls stop waiting for it. */
+const MOVING_MS = 1000;
+/** How long after a change there can still be news of what was moving before. */
+const CHANGE_MS = 50;
 const MAX_ERRORS = 12;
 /** Cards don't count further than this, so a page that fails on every frame doesn't keep redrawing them. */
 export const MAX_COUNTED = 99;
@@ -188,6 +209,8 @@ export class Views {
       cells: {},
       open: false,
       settled: false,
+      ready: false,
+      progress: { since: 0, from: 0 },
       page: {},
       errors: [],
       errorCount: 0,
@@ -279,7 +302,7 @@ export class Views {
     view.hover = view.dialog = view.menu = undefined;
     view.problems = 0;
     view.behind = false;
-    view.settled = false;
+    this.#unsettle(view);
     view.errors = [];
     view.errorCount = 0;
     view.drawnOn = this.#screen.surface;
@@ -332,7 +355,7 @@ export class Views {
   async change(view: View, make: () => void, signal?: AbortSignal): Promise<Outcome> {
     const { errorCount } = view;
     const updates = view.updates.length;
-    view.settled = false;
+    this.#unsettle(view, view.settled ? 0 : CHANGE_MS);
     make();
     const outcome = await this.settle(view, signal);
     if (outcome.failed !== undefined && view.updates.length > updates) {
@@ -340,13 +363,13 @@ export class Views {
       view.updates.length = updates;
       view.tainted = true;
     }
-    const fresh = view.errorCount - errorCount;
-    return { ...outcome, errors: fresh > 0 ? outcome.errors.slice(-fresh) : [] };
+    return { ...outcome, errors: errorsSince(view, errorCount) };
   }
 
   /** Changes a chart, and remembers the change in case the renderer restarts. */
   updateChart(view: View, update: Record<string, unknown>): void {
     view.updates.push(update);
+    view.progress.updated = true;
     view.problems = 0;
     this.input(view, { op: "update", update });
   }
@@ -385,14 +408,50 @@ export class Views {
     this.#screen.redraw();
   }
 
-  /** Waits for the view to finish drawing, fail, time out, or be cancelled. */
+  #unsettle(view: View, stale = 0): void {
+    const since = Date.now();
+    view.settled = view.ready = false;
+    view.progress = { since, from: since + stale };
+  }
+
+  /**
+   * Notes that a view has loaded or painted, and whether that makes it ready. A chart that opens says so itself
+   * instead, and a page is ready sooner if it settles.
+   */
+  #arrived(view: View, what: "loaded" | "painted"): void {
+    const { progress } = view;
+    progress[what] = true;
+    if (view.ready || !view.open || !progress.painted) {
+      return;
+    }
+    if (view.kind === "chart" ? progress.updated : view.kind === "svg" && progress.loaded) {
+      this.#ready(view);
+    } else if (isPage(view.kind) && progress.loaded && !progress.waiting) {
+      progress.waiting = true;
+      setTimeout(() => {
+        if (view.open && !view.ready && view.progress === progress) {
+          this.#ready(view);
+        }
+      }, MOVING_MS).unref();
+    }
+  }
+
+  #ready(view: View): void {
+    view.ready = true;
+    // Counted now, while the card is still on the screen: the model carries on from here.
+    view.settledProblems = view.problems;
+    wake(view);
+    this.#changed(view);
+  }
+
+  /** Waits for the view to be ready, fail, time out, or be cancelled. */
   settle(view: View, signal?: AbortSignal): Promise<Outcome> {
     const outcome = (): Outcome => ({
-      settled: view.settled,
+      ready: view.ready,
       failed: view.status === "closed" ? "It was closed." : view.failure,
       errors: [...view.errors],
     });
-    if (view.settled || !view.open || signal?.aborted) {
+    if (view.ready || !view.open || signal?.aborted) {
       return Promise.resolve(outcome());
     }
     return new Promise((resolve) => {
@@ -725,18 +784,30 @@ export class Views {
         return;
       case "loaded":
         view.status = "live";
+        this.#arrived(view, "loaded");
         break;
+      case "drawn":
+        // A chart's first frame. The animation it enters with goes on for another second.
+        this.#ready(view);
+        return;
       case "settled":
+        if (Date.now() < view.progress.from) {
+          return;
+        }
         view.settled = true;
-        view.settledProblems = view.problems;
-        wake(view);
-        break;
+        this.#ready(view);
+        // It may have been spared until now.
+        this.#limitLive();
+        return;
       case "page":
         if (event.loading === true && !view.page.loading) {
           view.problems = 0;
-        } else if (event.loading === false && view.settled) {
-          // A page that reloads by itself doesn't settle again.
-          view.settledProblems = view.problems;
+        } else if (event.loading === false) {
+          this.#arrived(view, "loaded");
+          if (view.ready) {
+            // A page that reloads by itself doesn't settle again.
+            view.settledProblems = view.problems;
+          }
         }
         for (const key of ["title", "url", "loading", "back", "forward", "zoom"] as const) {
           if (event[key] !== undefined && event[key] !== null) {
@@ -807,6 +878,7 @@ export class Views {
     if (!this.#screen.canDraw) {
       // Keep the first frame; snapshots don't need more.
       ack(true, false);
+      this.#arrived(view, "painted");
       return;
     }
     const fits =
@@ -826,6 +898,9 @@ export class Views {
       setTimeout(() => this.#send(view, { op: "credit" }), RETRY_MS).unref();
       return;
     }
+    if (Date.now() >= view.progress.from) {
+      this.#arrived(view, "painted");
+    }
     await this.#screen.drained();
     // Nobody can see this view, so it waits with its next frame until #uncover() asks for it.
     view.behind = this.#activity(view) === "background";
@@ -836,8 +911,8 @@ export class Views {
     for (const view of this.#views.values()) {
       if (view.open) {
         view.open = false;
-        view.status = view.settled ? "still" : "failed";
-        view.failure = view.settled ? undefined : why;
+        view.status = view.ready ? "still" : "failed";
+        view.failure = view.ready ? undefined : why;
         view.dialog = view.menu = undefined;
         view.hover = why;
         this.onChange(view);
@@ -866,9 +941,12 @@ export class Views {
   #limitLive(): void {
     // Images are decoded once and cost nothing to keep; everything else holds a browser process.
     const live = this.list().filter((view) => view.open && view.kind !== "image");
+    // A chart frozen halfway through its entry animation would keep that picture. Some never stop moving.
+    const entering = ({ kind, settled, progress }: View) =>
+      kind === "chart" && !settled && Date.now() - progress.since < SETTLE_MS;
     const oldestFirst = live
       .reverse()
-      .filter((view) => view.busy === 0 && view.place === "inline")
+      .filter((view) => view.busy === 0 && view.place === "inline" && !entering(view))
       .sort((a, b) => Number(a.onScreen === true) - Number(b.onScreen === true));
     for (const view of oldestFirst.slice(0, Math.max(0, live.length - this.#options.liveViews))) {
       this.freeze(view);
@@ -908,6 +986,12 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pr
     signal.addEventListener("abort", abort, { once: true });
     work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
+}
+
+/** The errors a view has reported since it had counted `count`, as far as they're kept. */
+export function errorsSince(view: View, count: number): string[] {
+  const fresh = view.errorCount - count;
+  return fresh > 0 ? view.errors.slice(-fresh) : [];
 }
 
 function wake(view: View): void {

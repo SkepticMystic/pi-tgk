@@ -788,3 +788,55 @@ test("views left alone freeze, but pages and feeds stay live", async () => {
   views.sweep(Date.now() + 11 * 60_000);
   assert.deepEqual(live(), [false, true, true]);
 });
+
+const textOf = ({ content }: { content: unknown[] }) => (content[0] as { text: string }).text;
+
+test("a tool call doesn't wait for a chart's entry animation, unless it wants to look", async () => {
+  const { views, host } = setup();
+  const chart = { fake: "animated" };
+  const result = await show(host, { chart }, undefined, undefined, tuiContext);
+  assert.match(textOf(result), /^Shown inline/);
+  assert.doesNotMatch(textOf(result), /late/);
+  const view = views.get(result.details.view!)!;
+  assert.deepEqual([view.ready, view.settled], [true, false]);
+  await until(() => view.settled);
+  assert.equal(view.settledProblems, 1, "the card still counts what comes later");
+
+  const looked = await show(host, { chart, look: true }, undefined, undefined, tuiContext);
+  assert.match(textOf(looked), /- late/);
+});
+
+test("an update is answered with the frame that shows it", async () => {
+  const { views, host } = setup();
+  const view = await showChart({ views, host });
+  const input = { view: view.id, option: { fake: "animated" } };
+  assert.match(textOf(await update(host, input, undefined, tuiContext)), /^Updated inline/);
+  assert.deepEqual([view.ready, view.settled], [true, false]);
+});
+
+test("a page that never stops moving counts as shown, and keeps its title from then on", async () => {
+  const { views, host, screen } = setup();
+  const from = Date.now();
+  const html = "<title>Moving</title>moving";
+  const result = await show(host, { html }, undefined, undefined, tuiContext);
+  assert.match(textOf(result), /^Shown inline/);
+  assert.ok(Date.now() - from < 4000);
+  const view = views.get(result.details.view!)!;
+  assert.equal(view.settled, false);
+  const card = new Card({ view, views, screen, theme, shortcut: "", onOpen: () => {} });
+  card.render(60);
+  assert.equal(view.caption, "Moving");
+});
+
+test("a chart isn't frozen halfway through its entry animation", async () => {
+  const { views, host } = setup({ liveViews: 1 });
+  const chart = { fake: "animated" };
+  const ids: string[] = [];
+  for (let shown = 0; shown < 2; shown += 1) {
+    ids.push((await show(host, { chart }, undefined, undefined, tuiContext)).details.view!);
+  }
+  const live = () => ids.map((id) => views.get(id)!.open);
+  assert.deepEqual(live(), [true, true]);
+  await until(() => views.get(ids[1]!)!.settled);
+  assert.deepEqual(live(), [false, true]);
+});

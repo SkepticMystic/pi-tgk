@@ -23,11 +23,13 @@ say({
   ratio: 1,
 });
 say({ event: "ladybird", ok: true });
-// Charts can ask for bad behavior: {"fake": "late-layout" | "wrong-frame" | "slow" | "fatal"}.
+// Charts can ask for bad behavior: {"fake": "late-layout" | "wrong-frame" | "slow" | "animated" | "fatal"}.
 // Images called large.png or small.png have a size of their own.
 const natural = new Map();
 const refused = new Map();
 const frames = new Map();
+const sizes = new Map();
+const animated = new Set();
 const frame = (view, { cols, rows }) => {
   const number = (frames.get(view) ?? 0) + 1;
   frames.set(view, number);
@@ -46,6 +48,8 @@ createInterface({ input: process.stdin })
       }
       const size = { cols: request.cols, rows: request.rows };
       const fake = request.spec?.chart?.fake;
+      sizes.set(view, size);
+      if (fake === "animated") animated.add(view);
       if (fake === "fatal") {
         say({ event: "error", view, fatal: true, cause: "content", message: "bad \x1b[2Joption" });
         return;
@@ -79,7 +83,15 @@ createInterface({ input: process.stdin })
         say({ event: "console", view, level: "error", text: "boom \x1b[31m" });
       writeFileSync(`${cache}/${view}-${size.cols}x${size.rows}.png`, Buffer.from(PNG, "base64"));
       say({ event: "poster", view, file: "", generation: 1, ...size });
-      if (op === "open" && fake !== "slow") say({ event: "settled", view });
+      if (op === "open" && fake === "animated") {
+        say({ event: "drawn", view });
+        setTimeout(() => {
+          say({ event: "console", view, level: "error", text: "late" });
+          say({ event: "settled", view });
+        }, 200);
+      } else if (op === "open" && fake !== "slow" && !request.spec?.html?.includes("moving")) {
+        say({ event: "settled", view });
+      }
       if (request.spec?.html?.includes("reloads itself")) {
         // As the real one does, it doesn't settle a second time.
         say({ event: "page", view, loading: true });
@@ -93,6 +105,8 @@ createInterface({ input: process.stdin })
       process.exit(3);
     } else if (op === "update" && request.update.fake === "fatal") {
       say({ event: "error", view, fatal: true, cause: "content", message: "bad update" });
+    } else if (op === "update" && request.update.fake === "animated") {
+      frame(view, sizes.get(view));
     } else if (op === "update" || op === "navigate" || op === "reload") {
       if (op !== "update") {
         say({ event: "page", view, loading: true });
@@ -112,7 +126,9 @@ createInterface({ input: process.stdin })
         default: "\x1b]52;c;eA==\x07me",
       });
     } else if (op === "snapshot") {
-      say({ event: "snapshot", view, request: request.request, png: PNG, width: 1, height: 1 });
+      const answer = { event: "snapshot", view, request: request.request, png: PNG };
+      // The real one waits until the view has settled.
+      setTimeout(() => say({ ...answer, width: 1, height: 1 }), animated.has(view) ? 300 : 0);
     }
   })
   .on("close", () =>

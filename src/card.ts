@@ -47,7 +47,7 @@ export class Card implements Component {
     const picture = screen.canDraw ? view.cells.inline : undefined;
     const fallback = screen.canDraw || view.status === "closed" ? undefined : this.#still();
     const title = titleOf(view);
-    if (view.settled) {
+    if (view.ready) {
       view.caption = title;
     }
     const line = margin + heading(this.options, title, room);
@@ -138,7 +138,7 @@ export function heading(
 
 /** The title to show for a view, or '' if it has none. */
 export function titleOf(view: View): string {
-  // Once a view settles, its card keeps the title it has: in pi's regular mode, changing a line that has
+  // Once a view is ready, its card keeps the title it has: in pi's regular mode, changing a line that has
   // scrolled away repaints the whole transcript and clears the scrollback.
   if (view.caption !== undefined) {
     return view.caption;
@@ -152,7 +152,7 @@ export function titleOf(view: View): string {
 }
 
 function errorsIn({ view, screen }: HeadingOptions, inReply: boolean): string {
-  // In pi's regular mode the count waits for the view to settle, for the same reason that titles are fixed.
+  // In pi's regular mode the count waits for the view to be ready, for the same reason that titles are fixed.
   const live = screen.tui?.mode === "fullscreen" && !inReply;
   const count = live ? view.problems : view.settledProblems;
   if (count === 0 || view.status === "failed" || view.status === "closed") {
@@ -168,7 +168,7 @@ function hint({ view, screen, shortcut }: HeadingOptions, inReply: boolean): str
   if (!screen.canDraw || view.status === "failed") {
     return "";
   }
-  if (view.status === "loading" && !view.settled && !inReply) {
+  if (view.status === "loading" && !view.ready && !inReply) {
     return "loading…";
   }
   if (view.shrunk === false) {
