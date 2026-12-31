@@ -247,6 +247,9 @@ export class FullScreen implements Component {
       natural !== undefined && shown !== undefined && shown.width < natural.width
         ? `shown at ${Math.max(1, Math.round((shown.width / natural.width) * 100))}% · `
         : "";
+    // Ghostty uses Ctrl+− and Ctrl++ for its own font size, so they never get here. On macOS it uses Cmd.
+    const keepsZoomKeys =
+      process.platform !== "darwin" && this.#screen.graphics.terminal.startsWith("Ghostty");
     const hint =
       status === "loading"
         ? "Loading… · Esc to return"
@@ -254,7 +257,7 @@ export class FullScreen implements Component {
           ? `${natural === undefined ? "" : `${natural.width}×${natural.height} · `}${scale}Esc to return`
           : kind === "chart"
             ? "Hover, click, or drag the chart · Esc to return"
-            : "Click, scroll, or type · Ctrl+R reloads · Alt+←/→ history · Ctrl+−/+ zoom · Esc to return";
+            : `Click, scroll, or type · Ctrl+R reloads · Alt+←/→ history · ${keepsZoomKeys ? "− + above to zoom" : "Ctrl+−/+ zoom"} · Esc to return`;
     return pad(theme.fg("dim", hint), width);
   }
 

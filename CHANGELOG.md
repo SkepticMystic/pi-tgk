@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- In Ghostty on Linux, full-screen pages point to the `−` and `+` buttons for zooming, because Ghostty keeps `Ctrl+-` and `Ctrl++` for its font size.
+
 ## [0.1.1] - 2026-12-31
 
 - `Ctrl+C` copies the selected text on a full-screen page instead of closing it. Press `Esc` to close. On macOS, `Ctrl+C` still closes it.

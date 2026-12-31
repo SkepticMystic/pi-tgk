@@ -363,6 +363,7 @@ function fullScreen(view: object, screen: object = {}) {
     screen: {
       cols: 80,
       rows: 24,
+      graphics: { mode: "png", tmux: false, terminal: "kitty", reason: "" },
       redraw() {},
       write: (data: string) => written.push(data),
       ...screen,
@@ -537,6 +538,25 @@ test("an error shows below the view, without hiding the way back or a tooltip", 
   assert.equal(visibleWidth(footer()), 80);
   view.hover = "https://a.com";
   assert.match(footer(), /^https:\/\/a\.com/);
+});
+
+test("the zoom keys are offered only where the terminal passes them on", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const hint = (terminal: string, on: string) => {
+    Object.defineProperty(process, "platform", { ...platform, value: on });
+    const graphics = { mode: "png", tmux: false, terminal, reason: "" };
+    return fullScreen({ kind: "html" }, { graphics }).component.render(120).at(-1)!;
+  };
+  try {
+    for (const terminal of ["Ghostty", "Ghostty in tmux"]) {
+      assert.match(hint(terminal, "linux"), /− \+ above to zoom/);
+      assert.doesNotMatch(hint(terminal, "linux"), /Ctrl\+−/);
+    }
+    assert.match(hint("Ghostty", "darwin"), /Ctrl\+−\/\+ zoom/);
+    assert.match(hint("kitty", "linux"), /Ctrl\+−\/\+ zoom/);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
 });
 
 test("only web pages offer the browser", async () => {
