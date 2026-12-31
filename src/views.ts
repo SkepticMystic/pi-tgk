@@ -45,6 +45,8 @@ export type View = Wanted & {
   usedAt: number
   /** The terminal surface that has the inline picture. */
   drawnOn?: string
+  /** Frames were held back while another view was full screen, so the terminal's picture may be out of date. */
+  behind?: boolean
   /** Counts pictures saved to disk, so a still copy knows when to reload. */
   posters: number
   /** The card's title, fixed once the view has settled. */
@@ -84,6 +86,8 @@ export class Views {
   readonly renderer: Renderer
   readonly #views = new Map<string, View>()
   readonly #snapshots = new Map<number, (png: string | undefined) => void>()
+  /** The view that is full screen. It covers all the others. */
+  #full: View | undefined
   #nextSnapshot = 1
   #sweeper: NodeJS.Timeout | undefined
   #cell = { width: 16, height: 34 }
@@ -217,7 +221,7 @@ export class Views {
       view.generation = undefined
     }
     view.tainted = false
-    this.renderer.send({ op: 'open', view: view.id, spec: view.spec, ...cells, activity: activityOf(view) })
+    this.renderer.send({ op: 'open', view: view.id, spec: view.spec, ...cells, activity: this.#activity(view) })
     // The renderer remembers updates when a view reopens, but a new process has never seen them.
     if (view.generation !== this.renderer.generation) {
       for (const update of view.updates) {
@@ -384,11 +388,17 @@ export class Views {
   }
 
   async openFull(view: View, cells: Cells): Promise<void> {
+    this.#full = view
     view.place = 'full'
     view.usedAt = Date.now()
     // Charts and pages fill the stage. For images and SVGs it's a limit, so one that is running has no size until
     // the renderer replies.
     view.cells.full = view.open && keepsOwnSize(view.kind) ? undefined : cells
+    for (const other of this.#views.values()) {
+      if (other !== view) {
+        this.#send(other, { op: 'activity', activity: this.#activity(other) })
+      }
+    }
     if (view.open) {
       this.#resize(view, cells)
       this.#nudge(view)
@@ -411,6 +421,7 @@ export class Views {
     if (view.menu !== undefined) {
       this.input(view, { op: 'menu' })
     }
+    this.#full = undefined
     view.place = 'inline'
     view.usedAt = Date.now()
     view.cells.full = undefined
@@ -420,10 +431,33 @@ export class Views {
       this.#resize(view, this.#wantInline(view))
       this.#nudge(view)
     }
+    for (const other of this.#views.values()) {
+      if (other !== view) {
+        this.#uncover(other)
+      }
+    }
+  }
+
+  /** Lets a view send frames again once nothing covers it. */
+  #uncover(view: View): void {
+    this.#send(view, { op: 'activity', activity: this.#activity(view) })
+    if (view.behind) {
+      view.behind = false
+      this.#send(view, { op: 'credit' })
+      if (!view.open) {
+        // It stopped while covered, so its latest picture is only on disk.
+        view.drawnOn = undefined
+      }
+    }
+  }
+
+  /** Covered views run slowly instead of stopping, so that their timers and feeds stay up to date. */
+  #activity(view: View): 'focused' | 'visible' | 'background' {
+    return view.place === 'full' ? 'focused' : this.#full === undefined ? 'visible' : 'background'
   }
 
   #nudge(view: View): void {
-    this.#send(view, { op: 'activity', activity: activityOf(view) })
+    this.#send(view, { op: 'activity', activity: this.#activity(view) })
     this.#send(view, { op: 'refresh' })
     this.#send(view, { op: 'credit' })
   }
@@ -589,7 +623,9 @@ export class Views {
       return
     }
     await this.#screen.drained()
-    ack(true, true)
+    // Nobody can see a covered view, so it waits with its next frame until closeFull() asks for it.
+    view.behind = this.#activity(view) === 'background'
+    ack(true, !view.behind)
   }
 
   #onDown(why: string): void {
@@ -657,10 +693,6 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pr
     signal.addEventListener('abort', abort, { once: true })
     work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
   })
-}
-
-function activityOf(view: View): 'focused' | 'visible' {
-  return view.place === 'full' ? 'focused' : 'visible'
 }
 
 function wake(view: View): void {

@@ -376,6 +376,49 @@ test('resizing does not count as using a view, and leaves full screen alone', as
   assert.deepEqual(first!.sent, { cols: 100, rows: 38, place: 'full' })
 })
 
+test('views behind full screen slow down and hold their frames until it closes', async () => {
+  const { views, host, requests } = setup()
+  const shown = async () => views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!
+  const [full, covered] = [await shown(), await shown()]
+  const sent = (id: string, op: string) => requests().filter(request => request.view === id && request.op === op)
+  await until(() => sent(covered.id, 'ack').length === 1)
+  await views.openFull(full, { cols: 100, rows: 38 })
+  // A new size makes the stand-in renderer send a frame.
+  views.fitInline(covered, 80)
+  await until(() => sent(covered.id, 'ack').length === 2)
+  assert.deepEqual(
+    sent(covered.id, 'ack').map(({ shown, credit }) => [shown, credit]),
+    [[true, true], [true, false]],
+  )
+  // A tool call made meanwhile still finishes.
+  const added = await shown()
+  assert.equal(added.settled, true)
+  assert.equal(sent(added.id, 'open')[0].activity, 'background')
+  assert.equal(sent(covered.id, 'credit').length, 0)
+  views.closeFull(full)
+  await until(() => sent(covered.id, 'credit').length === 1 && sent(added.id, 'credit').length === 1)
+  assert.deepEqual(
+    sent(covered.id, 'activity').map(({ activity }) => activity),
+    ['background', 'visible'],
+  )
+  assert.equal(sent(added.id, 'activity').at(-1).activity, 'visible')
+})
+
+test('a view that froze behind full screen shows its latest picture afterwards', async () => {
+  const { views, host, written, requests } = setup()
+  const shown = async () => views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!
+  const [full, covered] = [await shown(), await shown()]
+  await views.openFull(full, { cols: 100, rows: 38 })
+  views.fitInline(covered, 80)
+  await until(() => requests().some(({ op, view, credit }) => op === 'ack' && view === covered.id && credit === false))
+  views.freeze(covered)
+  written.length = 0
+  views.ensureDrawn(covered)
+  views.closeFull(full)
+  views.ensureDrawn(covered)
+  await until(() => written.some(data => data.includes(`i=${covered.images.inline},`)))
+})
+
 test('a card keeps its title when a settled page changes its own', async () => {
   const { views, screen, host } = setup()
   const { details } = await show(host, { url: 'localhost/ticking' }, undefined, undefined, tuiContext)
