@@ -391,12 +391,13 @@ test('a card keeps its title when a settled page changes its own', async () => {
 
 test('running out of file descriptors is an error, not a crash', () => {
   const script = `
-    import { openSync } from 'node:fs'
+    import { openSync, writeSync } from 'node:fs'
     import { Renderer } from ${JSON.stringify(join(import.meta.dirname, '../src/renderer.ts'))}
     const no = () => {}
     const locate = async () => { try { for (;;) openSync('/dev/null') } catch { return process.execPath } }
     const renderer = new Renderer({ locate, cacheDirectory: '/tmp', onReady: no, onEvent: no, onDown: no })
-    await renderer.start().catch(error => console.log(error.message, renderer.running))`
+    // Not console.log: on macOS, opening stdout takes a file descriptor.
+    await renderer.start().catch(error => writeSync(1, error.message + ' ' + renderer.running))`
   const limited = 'ulimit -n 64; exec "$0" --input-type=module -e "$1"'
   const out = execFileSync('sh', ['-c', limited, process.execPath, script], { encoding: 'utf8', timeout: 8000 })
   assert.match(out, /Couldn't start .*EMFILE false/)
