@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.2] - 2026-12-31
 
 - In Ghostty on Linux, full-screen pages point to the `−` and `+` buttons for zooming, because Ghostty keeps `Ctrl+-` and `Ctrl++` for its font size.
 
