@@ -104,8 +104,8 @@ Start with `/tgk status`.
 ## Development
 
 ```bash
-npm install
-npm run check        # format, lint, types and tests
+pnpm install
+pnpm run check       # format, lint, types and tests
 pi -e ./src/index.ts # try it
 ```
 
