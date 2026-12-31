@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- `↗ browser` copies the page's address when no browser could be opened, instead of saying that one was.
+- `↗ browser` works on WSL when pi runs in a directory with a very long path.
+
 ## [0.1.2] - 2026-12-31
 
 - In Ghostty on Linux, full-screen pages point to the `−` and `+` buttons for zooming, because Ghostty keeps `Ctrl+-` and `Ctrl++` for its font size.

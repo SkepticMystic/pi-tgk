@@ -9,7 +9,7 @@ import {
   getAgentDir,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Container, type KeyId, Text } from "@earendil-works/pi-tui";
+import { colorToHex, Container, type KeyId, rgbColor, Text } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
 import { browse } from "./browser.ts";
 import { Card, titleOf } from "./card.ts";
@@ -386,7 +386,7 @@ export default function tgk(pi: ExtensionAPI): void {
       screen.tui.queryTerminalColors({ timeoutMs: 1000 }).then((colors) => {
         if (colors.background !== undefined) {
           const { r, g, b } = colors.background;
-          background = `#${[r, g, b].map((part) => part.toString(16).padStart(2, "0")).join("")}`;
+          background = colorToHex(rgbColor(r, g, b));
         }
         sendTheme();
       }, sendTheme);

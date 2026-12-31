@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { type Cells, MAX_CELLS } from "./kitty.ts";
 
 export type ViewKind = "chart" | "page" | "html" | "svg" | "image";
@@ -342,5 +343,5 @@ export function clamp(value: number, low: number, high: number): number {
 
 /** Titles, messages and errors come from pages, so they must not reach the terminal as escape sequences. */
 export function printable(text: string): string {
-  return text.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+  return replaceControlCharacters(text);
 }

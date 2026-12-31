@@ -232,7 +232,25 @@ test("pages open in the browser, or are copied where there is none", async () =>
     assert.match(await go("https://c.com"), /Copied/);
     assert.deepEqual(copied, ["https://b.com/", "https://c.com/"]);
     assert.throws(() => go("file:///etc/passwd"), /Not a web address/);
+    delete process.env.SSH_CONNECTION;
+    const opener = (script: string) => {
+      for (const name of ["open", "xdg-open"]) {
+        writeFileSync(join(directory, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      }
+    };
+    // xdg-open starts, then finds no browser.
+    opener("exit 3");
+    assert.match(await go("https://d.com"), /Copied/);
+    assert.deepEqual(copied.splice(0), ["https://b.com/", "https://c.com/", "https://d.com/"]);
+    // It can also stay until the browser closes, and how it ends then no longer matters.
+    opener("/bin/sleep 1; exit 3");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const opening = go("https://e.com");
+    vi.advanceTimersByTime(1000);
+    assert.match(await opening, /Opened/);
+    assert.deepEqual(copied, []);
   } finally {
+    vi.useRealTimers();
     for (const [name, value] of Object.entries({ PATH, SSH_CONNECTION, SSH_TTY })) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
