@@ -1,6 +1,6 @@
 {
   "name": "pi-tgk",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Live, interactive charts, web pages, SVGs and images inside the pi terminal, powered by Terminal Graphics Kit (tgk.dev)",
   "keywords": [
     "charts",

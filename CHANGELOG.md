@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.3] - 2026-12-31
 
 - The model can put charts and other views inside a reply, with an `echarts` or `tgk` code block.
 - Page dialogs and dropdown menus can be answered with the mouse in full-screen views.
