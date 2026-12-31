@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.4] - 2026-12-31
 
 - Views can be closed: the model has a `tgk_close` tool, and you have `/tgk close`. A closed view stops, and only its title line stays in the transcript. The model can also stop a view and keep its last picture.
 
