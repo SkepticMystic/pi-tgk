@@ -200,7 +200,7 @@ const HTML_TITLE = /<title[^>]*>([^<]{1,200})<\/title>/i
 // Only a title directly inside <svg> names the picture; on a shape, it's a tooltip. No two parts of the
 // pattern before <svg> can match the same text, so one without a title fails fast.
 const SVG_TITLE =
-  /^(?:\s|<\?(?:(?!\?>)[^])*\?>|<!--(?:(?!-->)[^])*-->|<!DOCTYPE[^>[]*(?:\[[^\]]*\])?[^>]*>)*<svg\b[^>]*>\s*<title[^>]*>([^<]{1,200})<\/title>/i
+  /^(?:\s|<\?(?:(?!\?>)[^])*\?>|<!--(?:(?!-->)[^])*-->|<!DOCTYPE[^>[]*(?:\[[^\]]*\][^>]*)?>)*<svg\b[^>]*>\s*<title[^>]*>([^<]{1,200})<\/title>/i
 
 function titleIn(markup: string, pattern: RegExp): string | undefined {
   // Titles come first in both formats; a short prefix avoids scanning large documents.

@@ -151,6 +151,7 @@ test('an SVG is named by its own title, not by a tooltip on a shape', () => {
   const start = Date.now()
   assert.equal(title('<!---->'.repeat(500)), undefined)
   assert.equal(title(`${' '.repeat(4000)}<svg>`), undefined)
+  assert.equal(title('<!DOCTYPE []>'.repeat(20)), undefined)
   assert.ok(Date.now() - start < 500)
 })
 
