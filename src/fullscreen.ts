@@ -11,10 +11,10 @@ import {
   truncateToWidth,
   visibleWidth,
 } from '@earendil-works/pi-tui'
-import { MAX_CELLS, placeholderRows } from './kitty.ts'
+import { type Cells, MAX_CELLS, placeholderRows } from './kitty.ts'
 import type { Screen } from './screen.ts'
-import { isPage, KIND_NAMES, keepsOwnSize, printable } from './specs.ts'
-import type { View, Views } from './views.ts'
+import { clamp, isPage, KIND_NAMES, keepsOwnSize, printable } from './specs.ts'
+import type { Dialog, MenuItem, View, Views } from './views.ts'
 
 const ZOOMS = [0.3, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]
 const PASTE = /^\x1b\[200~([\s\S]*?)(?:\x1b\[201~)?$/
@@ -39,6 +39,9 @@ export class FullScreen implements Component {
   #choice = 0
   /** The menu that `#choice` belongs to. */
   #menu: View['menu']
+  /** The picture and the space around it, kept because every mouse movement makes pi render again. */
+  #body: readonly string[] = []
+  #bodyKey = ''
   #offset = { x: 0, y: 0 }
   /** Whether the page has the pointer, and whether a button pressed on it is still down. */
   #inside = false
@@ -57,6 +60,7 @@ export class FullScreen implements Component {
       this.#screen.write(MOUSE_ON)
       process.once('exit', this.#restoreMouse)
     }
+    void this.#views.openFull(this.#view, this.#stage())
   }
 
   readonly #restoreMouse = () => {
@@ -72,28 +76,38 @@ export class FullScreen implements Component {
     this.#views.closeFull(this.#view)
   }
 
-  static stage(screen: Screen): { cols: number; rows: number } {
-    return { cols: Math.min(MAX_CELLS, Math.max(8, screen.cols)), rows: Math.min(MAX_CELLS, Math.max(2, screen.rows - 2)) }
+  /** The room between the toolbar and the status line. */
+  #stage(): Cells {
+    return { cols: clamp(this.#screen.cols, 8, MAX_CELLS), rows: clamp(this.#screen.rows - 2, 2, MAX_CELLS) }
   }
 
   invalidate(): void {}
 
   render(width: number): string[] {
     const view = this.#view
-    const stage = FullScreen.stage(this.#screen)
+    const stage = this.#stage()
     this.#views.fitFull(view, stage)
-    const cells = view.cells.full
-    const picture = cells === undefined ? [] : placeholderRows(view.images.full, cells, width)
+    this.#layOut(view.cells.full, stage.rows, width)
+    return [this.#toolbar(width), ...this.#body, this.#footer(width)]
+  }
+
+  /** Centers the picture on the stage. */
+  #layOut(cells: Cells | undefined, rows: number, width: number): void {
+    const key = `${width} ${rows} ${cells?.cols} ${cells?.rows}`
+    if (key === this.#bodyKey) {
+      return
+    }
+    this.#bodyKey = key
+    const picture = cells === undefined ? [] : placeholderRows(this.#view.images.full, cells, width)
     this.#offset = {
       x: cells === undefined ? 0 : Math.max(0, Math.floor((width - cells.cols) / 2)),
-      y: Math.max(0, Math.floor((stage.rows - picture.length) / 2)),
+      y: Math.max(0, Math.floor((rows - picture.length) / 2)),
     }
     const left = ' '.repeat(this.#offset.x)
-    const body = Array.from({ length: stage.rows }, (_, row) => {
+    this.#body = Array.from({ length: rows }, (_, row) => {
       const line = picture[row - this.#offset.y]
       return line === undefined ? ' '.repeat(width) : left + line
     })
-    return [this.#toolbar(width), ...body, this.#footer(width)]
   }
 
   #toolbar(width: number): string {
@@ -187,7 +201,8 @@ export class FullScreen implements Component {
   #zoom(step: number): void {
     const now = this.#view.page.zoom ?? 1
     const at = ZOOMS.findIndex(level => level >= now - 0.001)
-    const level = step === 0 ? 1 : ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, (at < 0 ? ZOOMS.length - 1 : at) + step))]
+    const last = ZOOMS.length - 1
+    const level = step === 0 ? 1 : ZOOMS[clamp((at < 0 ? last : at) + step, 0, last)]
     this.#views.input(this.#view, { op: 'zoom', level })
   }
 
@@ -213,9 +228,9 @@ export class FullScreen implements Component {
     const pressed = keyFrom(data)
     const { dialog, menu } = this.#view
     if (dialog !== undefined) {
-      this.#dialogKey(pressed, pasted)
+      this.#dialogKey(dialog, pressed, pasted)
     } else if (menu !== undefined) {
-      this.#menuKey(menu.length, pressed)
+      this.#menuKey(menu, pressed)
     } else if (pasted !== undefined) {
       this.#views.input(this.#view, { op: 'text', text: pasted })
     } else if (pressed !== undefined && !this.#shortcut(pressed)) {
@@ -243,11 +258,7 @@ export class FullScreen implements Component {
     return true
   }
 
-  #dialogKey(pressed: Key | undefined, pasted: string | undefined): void {
-    const dialog = this.#view.dialog
-    if (dialog === undefined) {
-      return
-    }
+  #dialogKey(dialog: Dialog, pressed: Key | undefined, pasted: string | undefined): void {
     const key = pressed?.key
     if (key === 'return' || key === 'escape') {
       this.#view.dialog = undefined
@@ -263,11 +274,12 @@ export class FullScreen implements Component {
     }
   }
 
-  #menuKey(count: number, pressed: Key | undefined): void {
+  #menuKey(menu: MenuItem[], pressed: Key | undefined): void {
     this.#trackMenu()
+    const count = menu.length
     const key = pressed?.key
     if (key === 'return' || key === 'escape') {
-      const item = key === 'return' ? this.#view.menu?.[this.#choice]?.id : undefined
+      const item = key === 'return' ? menu[this.#choice]?.id : undefined
       this.#view.menu = undefined
       this.#views.input(this.#view, { op: 'menu', item })
     } else if (count > 0 && (key === 'down' || key === 'right' || key === 'tab')) {
@@ -336,26 +348,21 @@ export class FullScreen implements Component {
       // Extra buttons such as back and forward; the low bits would make them a left or middle click.
       return
     }
-    const button = (['left', 'middle', 'right', 'none'] as const)[code & 3] ?? 'none'
-    const wheel = (code & 64) !== 0
-    if (wheel && (code & 2) !== 0) {
-      const held = { shift: (code & 4) !== 0, alt: (code & 8) !== 0, ctrl: (code & 16) !== 0 }
-      this.#wheel({ x, y, ...held }, (code & 1) === 0 ? -3 : 3, 0)
+    const spot = { x, y, shift: (code & 4) !== 0, alt: (code & 8) !== 0, ctrl: (code & 16) !== 0 }
+    if ((code & 64) !== 0) {
+      const delta = (code & 1) === 0 ? -3 : 3
+      const sideways = (code & 2) !== 0
+      this.#wheel(spot, sideways ? delta : 0, sideways ? 0 : delta)
       return
     }
     this.handleMouse({
-      type: wheel ? 'wheel' : (code & 32) !== 0 ? 'move' : released ? 'release' : 'press',
-      button: wheel ? 'none' : button,
-      x,
-      y,
+      ...spot,
+      type: (code & 32) !== 0 ? 'move' : released ? 'release' : 'press',
+      button: (['left', 'middle', 'right', 'none'] as const)[code & 3] ?? 'none',
       screenX: x,
       screenY: y,
       width: this.#screen.cols,
       height: this.#screen.rows,
-      shift: (code & 4) !== 0,
-      alt: (code & 8) !== 0,
-      ctrl: (code & 16) !== 0,
-      ...(wheel ? { wheelDelta: (code & 1) === 0 ? -3 : 3 } : {}),
     })
   }
 }

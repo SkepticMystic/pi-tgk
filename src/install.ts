@@ -2,7 +2,7 @@
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, createWriteStream } from 'node:fs'
+import { constants, createWriteStream, type Stats } from 'node:fs'
 import { access, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises'
 import { homedir, release, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -38,7 +38,7 @@ const MIN_GLIBC = '2.39'
 const MIN_DARWIN = 24
 const STALL_MS = 60_000
 const UNPACK_MS = 5 * 60_000
-const LEFTOVER_MS = 24 * 60 * 60_000
+const DAY_MS = 24 * 60 * 60_000
 
 export type FindOptions = {
   tgPath: string
@@ -104,7 +104,7 @@ async function isCompatible(path: string): Promise<boolean> {
 async function install(options: FindOptions): Promise<string> {
   const target = join(options.home, TGK_VERSION)
   const tg = join(target, 'bin', 'tg')
-  await removeLeftovers(options.home)
+  await prune(options.home, 1, name => name.startsWith('.download-'))
   if (await executable(tg)) {
     return tg
   }
@@ -160,7 +160,7 @@ async function download(
   const { onProgress } = options
   const stall = new AbortController()
   const signal = options.signal === undefined ? stall.signal : AbortSignal.any([stall.signal, options.signal])
-  let timer = setTimeout(() => stall.abort(), STALL_MS)
+  const timer = setTimeout(() => stall.abort(), STALL_MS)
   try {
     onProgress?.('downloading tgk…')
     const response = await fetch(url, { signal })
@@ -173,8 +173,7 @@ async function download(
     let shown = -1
     const meter = new Transform({
       transform(chunk: Buffer, _encoding, done) {
-        clearTimeout(timer)
-        timer = setTimeout(() => stall.abort(), STALL_MS)
+        timer.refresh()
         hash.update(chunk)
         received += chunk.length
         const percent = total > 0 ? Math.floor((received / total) * 100) : 0
@@ -225,16 +224,6 @@ function systemProblem(): string | undefined {
   return enough ? undefined : `The prebuilt tgk package needs glibc ${MIN_GLIBC} or later, and this system has ${version}.`
 }
 
-async function removeLeftovers(home: string): Promise<void> {
-  for (const name of await readdir(home).catch(() => [])) {
-    const path = join(home, name)
-    const info = name.startsWith('.download-') ? await stat(path).catch(() => undefined) : undefined
-    if (info !== undefined && Date.now() - info.mtimeMs > LEFTOVER_MS) {
-      await rm(path, { recursive: true, force: true }).catch(() => undefined)
-    }
-  }
-}
-
 async function executable(path: string): Promise<boolean> {
   try {
     await access(path, constants.X_OK)
@@ -244,14 +233,13 @@ async function executable(path: string): Promise<boolean> {
   }
 }
 
-/** Deletes files in `directory` that haven't been written for `days`, as far as it can. */
-export async function prune(directory: string, days: number): Promise<void> {
-  const names = await readdir(directory).catch(() => [])
-  for (const name of names) {
+/** Deletes what `chosen` picks in `directory` if it hasn't been written for `days`, as far as it can. */
+export async function prune(directory: string, days: number, chosen: (name: string, info: Stats) => boolean): Promise<void> {
+  for (const name of await readdir(directory).catch(() => [])) {
     const path = join(directory, name)
     const info = await stat(path).catch(() => undefined)
-    if (info?.isFile() && Date.now() - info.mtimeMs > days * 24 * 60 * 60_000) {
-      await rm(path, { force: true }).catch(() => undefined)
+    if (info !== undefined && chosen(name, info) && Date.now() - info.mtimeMs > days * DAY_MS) {
+      await rm(path, { recursive: true, force: true }).catch(() => undefined)
     }
   }
 }

@@ -31,6 +31,8 @@ export type View = Wanted & {
   sent?: Cells & { place: Place }
   /** The transcript width the inline size was worked out for. */
   inlineWidth?: number
+  /** Resizes the inline picture once its width stops changing. */
+  resizing?: NodeJS.Timeout
   open: boolean
   settled: boolean
   page: { title?: string; url?: string; loading?: boolean; back?: boolean; forward?: boolean; zoom?: number }
@@ -60,6 +62,7 @@ export type View = Wanted & {
 const RESIZE_MS = 250
 const RETRY_MS = 100
 const SWEEP_MS = 30_000
+const SETTLE_MS = 8000
 const MAX_ERRORS = 12
 const PNG_LIMIT = 2 * 1024 * 1024
 // The transcript card is indented by one column on each side.
@@ -80,13 +83,12 @@ export class Views {
   readonly #screen: Screen
   readonly renderer: Renderer
   readonly #views = new Map<string, View>()
-  readonly #resizes = new Map<string, NodeJS.Timeout>()
   readonly #snapshots = new Map<number, (png: string | undefined) => void>()
   #nextSnapshot = 1
   #sweeper: NodeJS.Timeout | undefined
   #cell = { width: 16, height: 34 }
-  /** False when the browser engine is unavailable and only images can be shown. */
-  engine: { ok: boolean; message?: string } | undefined
+  /** Why the browser engine is unavailable, which leaves only images to show. Undefined when nothing is wrong. */
+  engineProblem: string | undefined
 
   constructor(options: ViewsOptions) {
     this.#options = options
@@ -108,8 +110,15 @@ export class Views {
 
   // ── Creating and finding views ─────────────────────────────────────────────────────────────
 
-  create(wanted: Wanted): View {
-    return this.#add(`v${randomUUID().replaceAll('-', '').slice(0, 10)}`, wanted, 'loading')
+  /** Runs `work` with a new view kept live. If that fails, drops the view, so that commands don't offer it. */
+  async create<T>(wanted: Wanted, work: (view: View) => Promise<T>): Promise<T> {
+    const view = this.#add(`v${randomUUID().replaceAll('-', '').slice(0, 10)}`, wanted, 'loading')
+    try {
+      return await this.using(view, () => work(view))
+    } catch (error) {
+      this.#forget(view)
+      throw error
+    }
   }
 
   /** Registers a view saved in the session. It shows its last picture and runs only when asked to. */
@@ -149,15 +158,13 @@ export class Views {
     return view
   }
 
-  /** Drops a view that never appeared, so that commands don't offer it. */
-  forget(view: View): void {
+  #forget(view: View): void {
     if (view.place === 'full') {
       return
     }
     this.renderer.send({ op: 'close', view: view.id })
     view.open = false
-    clearTimeout(this.#resizes.get(view.id))
-    this.#resizes.delete(view.id)
+    clearTimeout(view.resizing)
     this.#views.delete(view.id)
     wake(view)
   }
@@ -235,18 +242,35 @@ export class Views {
     }
   }
 
+  /** Runs `make`, which changes the view, and waits for the result. The outcome has only the errors it caused. */
+  async change(view: View, make: () => void, signal?: AbortSignal): Promise<Outcome> {
+    const { errorCount } = view
+    const updates = view.updates.length
+    view.settled = false
+    make()
+    const outcome = await this.settle(view, signal)
+    if (outcome.failed !== undefined && view.updates.length > updates) {
+      // Forget what failed, so a second try doesn't apply it twice.
+      view.updates.length = updates
+      view.tainted = true
+    }
+    const fresh = view.errorCount - errorCount
+    return { ...outcome, errors: fresh > 0 ? outcome.errors.slice(-fresh) : [] }
+  }
+
   /** Changes a chart, and remembers the change in case the renderer restarts. */
   updateChart(view: View, update: Record<string, unknown>): void {
     view.updates.push(update)
     this.input(view, { op: 'update', update })
   }
 
-  /** Forgets all but the first `count` changes after the rest failed, so a second try doesn't apply them twice. */
-  undoUpdates(view: View, count: number): void {
-    if (view.updates.length > count) {
-      view.updates.length = count
-      view.tainted = true
-    }
+  /** Sends a page to another address, and remembers it for when the view runs again. */
+  navigate(view: View, url: string): void {
+    this.input(view, { op: 'navigate', url })
+    // An HTML document becomes a page here, or it would come back when the view runs again.
+    view.kind = 'page'
+    view.spec = { url, zoom: view.spec.zoom }
+    view.caption = undefined
   }
 
   freeze(view: View): void {
@@ -259,7 +283,7 @@ export class Views {
   }
 
   /** Waits for the view to finish drawing, fail, time out, or be cancelled. */
-  settle(view: View, ms: number, signal?: AbortSignal): Promise<Outcome> {
+  settle(view: View, signal?: AbortSignal): Promise<Outcome> {
     const outcome = (): Outcome => ({ settled: view.settled, failed: view.failure, errors: [...view.errors] })
     if (view.settled || !view.open || signal?.aborted) {
       return Promise.resolve(outcome())
@@ -271,7 +295,7 @@ export class Views {
         view.waiters.delete(finish)
         resolve(outcome())
       }
-      const timer = setTimeout(finish, ms)
+      const timer = setTimeout(finish, SETTLE_MS)
       signal?.addEventListener('abort', finish)
       view.waiters.add(finish)
     })
@@ -306,13 +330,10 @@ export class Views {
   stop(): Promise<void> {
     for (const view of this.#views.values()) {
       this.freeze(view)
+      clearTimeout(view.resizing)
     }
     clearInterval(this.#sweeper)
     this.#sweeper = undefined
-    for (const timer of this.#resizes.values()) {
-      clearTimeout(timer)
-    }
-    this.#resizes.clear()
     this.#dropSnapshots()
     return this.renderer.stop()
   }
@@ -330,19 +351,15 @@ export class Views {
       return
     }
     // Dragging a window edge changes the width many times; only the last one matters.
-    clearTimeout(this.#resizes.get(view.id))
-    this.#resizes.set(
-      view.id,
-      setTimeout(
-        () => {
-          this.#resizes.delete(view.id)
-          // It may have gone full screen in the meantime; coming back sizes it again.
-          if (view.place === 'inline') {
-            this.#resize(view, this.#wantInline(view))
-          }
-        },
-        first ? 0 : RESIZE_MS,
-      ),
+    clearTimeout(view.resizing)
+    view.resizing = setTimeout(
+      () => {
+        // It may have gone full screen in the meantime; coming back sizes it again.
+        if (view.place === 'inline') {
+          this.#resize(view, this.#wantInline(view))
+        }
+      },
+      first ? 0 : RESIZE_MS,
     )
   }
 
@@ -369,14 +386,20 @@ export class Views {
   async openFull(view: View, cells: Cells): Promise<void> {
     view.place = 'full'
     view.usedAt = Date.now()
-    // Charts and pages fill the stage; for images and SVGs it's a limit until the renderer replies.
-    view.cells.full = keepsOwnSize(view.kind) ? undefined : cells
+    // Charts and pages fill the stage. For images and SVGs it's a limit, so one that is running has no size until
+    // the renderer replies.
+    view.cells.full = view.open && keepsOwnSize(view.kind) ? undefined : cells
     if (view.open) {
       this.#resize(view, cells)
       this.#nudge(view)
-    } else {
-      view.cells.full ??= cells
+      return
+    }
+    try {
       await this.run(view)
+    } catch (error) {
+      view.status = 'failed'
+      view.failure = (error as Error).message
+      this.#screen.redraw()
     }
   }
 
@@ -413,24 +436,20 @@ export class Views {
    */
   ensureDrawn(view: View): void {
     const { surface } = this.#screen
-    if (surface === '' || view.drawnOn === surface || view.cells.inline === undefined) {
+    const cells = view.cells.inline
+    if (surface === '' || view.drawnOn === surface || cells === undefined) {
       return
     }
     view.drawnOn = surface
     if (view.open) {
       this.#nudge(view)
     } else {
-      void this.drawPoster(view)
+      void this.#drawPoster(view, cells)
     }
   }
 
-  /** Draws the last picture the renderer saved to disk. */
-  async drawPoster(view: View): Promise<void> {
-    const cells = view.cells.inline
+  async #drawPoster(view: View, cells: Cells): Promise<void> {
     const png = await this.poster(view)
-    if (cells === undefined) {
-      return
-    }
     if (png === undefined) {
       // Pruned, or never written: show the card without an empty box.
       view.cells.inline = undefined
@@ -440,6 +459,7 @@ export class Views {
     }
   }
 
+  /** The last picture the renderer saved to disk. */
   async poster(view: View): Promise<string | undefined> {
     const cells = view.cells.inline
     if (cells === undefined) {
@@ -456,7 +476,7 @@ export class Views {
       if (event.event === 'cell') {
         this.#setCell(event.cell)
       } else if (event.event === 'ladybird') {
-        this.engine = { ok: event.ok === true, message: text(event.message) }
+        this.engineProblem = event.ok === true ? undefined : (text(event.message) ?? '')
       }
       return
     }
@@ -565,11 +585,7 @@ export class Views {
     if (!view.open || !fits || !this.#screen.draw(view.images[place], cells, pixels)) {
       // Refusing a frame makes the renderer free its shared memory. Ask again once sizes have settled.
       ack(false, false)
-      setTimeout(() => {
-        if (view.open) {
-          this.renderer.send({ op: 'credit', view: view.id })
-        }
-      }, RETRY_MS).unref()
+      setTimeout(() => this.#send(view, { op: 'credit' }), RETRY_MS).unref()
       return
     }
     await this.#screen.drained()

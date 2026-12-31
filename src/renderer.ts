@@ -2,7 +2,7 @@
 
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { StringDecoder } from 'node:string_decoder'
+import { mkdirSync } from 'node:fs'
 
 const HELLO_MS = 8000
 const EXIT_MS = 2000
@@ -63,13 +63,12 @@ export class Renderer {
     return this.#starting.done
   }
 
-  send(request: Record<string, unknown>): boolean {
+  /** Does nothing if the renderer isn't there to receive it. */
+  send(request: Record<string, unknown>): void {
     const stdin = this.#child?.stdin
-    if (stdin === undefined || !stdin.writable) {
-      return false
+    if (stdin?.writable) {
+      stdin.write(`${JSON.stringify(request)}\n`)
     }
-    stdin.write(`${JSON.stringify(request)}\n`)
-    return true
   }
 
   /** Resolves when the child is gone. Closing stdin is the documented way to stop it; the kill is a backstop. */
@@ -82,6 +81,7 @@ export class Renderer {
   }
 
   async #start(signal: AbortSignal): Promise<void> {
+    mkdirSync(this.#handlers.cacheDirectory, { recursive: true, mode: 0o700 })
     const tg = await this.#handlers.locate(signal)
     if (signal.aborted) {
       throw new Error('The renderer was stopped.')
@@ -150,7 +150,7 @@ export class Renderer {
 }
 
 function end(child: ChildProcessWithoutNullStreams): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) {
+  if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve()
   }
   // Nothing here is unref'd: if Node stopped waiting, pi could exit partway through its own shutdown.
@@ -175,10 +175,8 @@ function parse(line: string): RendererEvent | undefined {
 
 // Inline PNG frames can span many chunks, so pieces are joined once per line instead of re-scanned.
 function readLines(stream: NodeJS.ReadableStream, onLine: (line: string) => void): void {
-  const decoder = new StringDecoder('utf8')
   let pieces: string[] = []
-  stream.on('data', (chunk: Buffer) => {
-    const text = decoder.write(chunk)
+  stream.setEncoding('utf8').on('data', (text: string) => {
     let from = 0
     for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', from)) {
       pieces.push(text.slice(from, at))

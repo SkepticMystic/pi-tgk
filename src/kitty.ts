@@ -55,8 +55,10 @@ export function remove(id: number, tmux = false): string {
 }
 
 function apc(keys: string, payload: string, tmux: boolean): string {
-  const command = `${ESC}_G${keys}${payload === '' ? '' : `;${payload}`}${ESC}\\`
-  return tmux ? `${ESC}Ptmux;${command.replaceAll(ESC, ESC + ESC)}${ESC}\\` : command
+  // tmux needs every ESC inside its wrapper doubled. Payloads are base64, so only the command's own two count.
+  const esc = tmux ? ESC + ESC : ESC
+  const command = `${esc}_G${keys}${payload === '' ? '' : `;${payload}`}${esc}\\`
+  return tmux ? `${ESC}Ptmux;${command}${ESC}\\` : command
 }
 
 /** The text rows that display image `id`, clipped to `maxCols`. */

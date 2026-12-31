@@ -85,8 +85,7 @@ export class Card implements Component {
     if (right === '' || space < 16) {
       return truncateToWidth(left, room, '…')
     }
-    const clipped = truncateToWidth(left, space, '…')
-    return `${clipped}${' '.repeat(room - visibleWidth(clipped) - visibleWidth(right))}${theme.fg('dim', right)}`
+    return `${truncateToWidth(left, space, '…', true)}  ${theme.fg('dim', right)}`
   }
 
   /** Where live views can't be drawn, pi's own image support shows the last picture saved to disk. */

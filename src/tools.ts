@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentToolResult, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { type Static, Type } from 'typebox'
+import { prune } from './install.ts'
 import type { Cells } from './kitty.ts'
 import {
   isPage,
@@ -20,11 +21,13 @@ import type { Outcome, View, Views } from './views.ts'
 
 export const SHOW = 'tgk_show'
 export const UPDATE = 'tgk_update'
+/** Starts the list of errors in a result. The card for an update looks for it. */
+export const ERRORS_REPORTED = 'Errors reported'
 
-const SETTLE_MS = 8000
 // The renderer answers within 5 seconds even if a page never goes quiet.
 const LOOK_MS = 6000
 const LOOK_WIDTH = 1280
+const LOOK_DAYS = 30
 
 /** Saved with the tool result, so a resumed session can show the picture again. */
 export type Details = {
@@ -102,31 +105,25 @@ export async function show(
   ctx: ExtensionContext,
 ): Promise<Result> {
   const wanted = wantedFrom(input, ctx.cwd)
-  await approve(host, wanted, wanted.spec.url, signal, ctx)
+  await approve(host, wanted, signal, ctx)
   const { views } = host
-  const view = views.create(wanted)
-  const report = (progress?: string) => onUpdate?.({ content: [], details: { view: view.id, progress } })
-  report()
-  try {
-    return await views.using(view, async () => {
-      host.progress.add(report)
-      try {
-        await views.run(view, signal)
-      } catch (error) {
-        view.status = 'failed'
-        view.failure = (error as Error).message
-        throw error
-      } finally {
-        host.progress.delete(report)
-      }
-      report()
-      const outcome = await views.settle(view, SETTLE_MS, signal)
-      return answer(host, view, outcome, input.look === true, signal, ctx, 'Shown')
-    })
-  } catch (error) {
-    views.forget(view)
-    throw error
-  }
+  return views.create(wanted, async view => {
+    const report = (progress?: string) => onUpdate?.({ content: [], details: { view: view.id, progress } })
+    report()
+    host.progress.add(report)
+    try {
+      await views.run(view, signal)
+    } catch (error) {
+      view.status = 'failed'
+      view.failure = (error as Error).message
+      throw error
+    } finally {
+      host.progress.delete(report)
+    }
+    report()
+    const outcome = await views.settle(view, signal)
+    return answer(host, view, outcome, input.look === true, signal, ctx, 'Shown')
+  })
 }
 
 export async function update(
@@ -157,17 +154,9 @@ export async function update(
   if (input.url !== undefined) {
     const wanted = wantedFrom({ url: input.url }, ctx.cwd)
     url = wanted.spec.url
-    await approve(host, wanted, url, signal, ctx)
+    await approve(host, wanted, signal, ctx)
   }
-  return views.using(view, async () => {
-    await views.run(view, signal)
-    await views.settle(view, SETTLE_MS, signal)
-    if (signal?.aborted) {
-      throw new Error('Cancelled.')
-    }
-    const before = view.errorCount
-    const updates = view.updates.length
-    view.settled = false
+  const make = () => {
     if (input.option !== undefined) {
       views.updateChart(view, input.option as Record<string, unknown>)
     }
@@ -175,39 +164,24 @@ export async function update(
       views.updateChart(view, { appendData: input.append })
     }
     if (url !== undefined) {
-      views.input(view, { op: 'navigate', url })
-      // An HTML document becomes a page here, or it would come back when the view runs again.
-      const { zoom } = view.spec
-      view.kind = 'page'
-      view.spec = { url, ...(zoom === undefined ? {} : { zoom }) }
-      view.caption = undefined
+      views.navigate(view, url)
     } else if (input.reload === true) {
       views.input(view, { op: 'reload' })
     }
-    const outcome = await views.settle(view, SETTLE_MS, signal)
-    if (outcome.failed !== undefined) {
-      views.undoUpdates(view, updates)
+  }
+  return views.using(view, async () => {
+    await views.run(view, signal)
+    await views.settle(view, signal)
+    if (signal?.aborted) {
+      throw new Error('Cancelled.')
     }
-    const fresh = view.errorCount - before
-    return answer(
-      host,
-      view,
-      { ...outcome, errors: fresh > 0 ? outcome.errors.slice(-fresh) : [] },
-      input.look === true,
-      signal,
-      ctx,
-      'Updated',
-    )
+    const outcome = await views.change(view, make, signal)
+    return answer(host, view, outcome, input.look === true, signal, ctx, 'Updated')
   })
 }
 
-async function approve(
-  host: Host,
-  wanted: Wanted,
-  url: string | undefined,
-  signal: AbortSignal | undefined,
-  ctx: ExtensionContext,
-): Promise<void> {
+async function approve(host: Host, wanted: Wanted, signal: AbortSignal | undefined, ctx: ExtensionContext): Promise<void> {
+  const { url } = wanted.spec
   const ask = host.confirm === 'always' || (host.confirm === 'remote' && url !== undefined && isRemote(url))
   if (!ask || host.approved) {
     return
@@ -266,26 +240,26 @@ async function answer(
     lines.push(`Page title: ${view.page.title}`)
   }
   if (outcome.errors.length > 0) {
-    lines.push('Errors reported while rendering:', ...outcome.errors.map(error => `- ${error}`))
+    lines.push(`${ERRORS_REPORTED} while rendering:`, ...outcome.errors.map(error => `- ${error}`))
   }
-  if (views.engine?.ok === false) {
-    lines.push(`The browser engine isn't available, so only images work: ${views.engine.message ?? ''}`)
+  if (views.engineProblem !== undefined) {
+    lines.push(`The browser engine isn't available, so only images work: ${views.engineProblem}`)
   }
   const details: Details = { view: view.id, cells: view.cells.inline }
   const content: Result['content'] = []
   if (look || !inTerminal) {
     const png = await views.snapshot(view, LOOK_WIDTH, LOOK_MS, signal)
-    const file = png === undefined ? undefined : await save(host, view, png)
-    if (file === undefined || png === undefined) {
+    if (png === undefined) {
       lines.push("Couldn't capture a picture of it yet.")
     } else {
-      if (!inTerminal) {
-        lines.push(`Saved as ${file}`)
-      }
-      if (look && inTerminal) {
+      const file = await save(host, view, png)
+      if (inTerminal) {
         details.look = file
-      } else if (look) {
-        content.push({ type: 'image', data: png, mimeType: 'image/png' })
+      } else {
+        lines.push(`Saved as ${file}`)
+        if (look) {
+          content.push({ type: 'image', data: png, mimeType: 'image/png' })
+        }
       }
     }
   }
@@ -293,9 +267,15 @@ async function answer(
 }
 
 let looks = 0
+const looksIn = (cacheDirectory: string) => join(cacheDirectory, 'looks')
+
+/** Deletes old pictures made for `look`. */
+export function pruneLooks(cacheDirectory: string): Promise<void> {
+  return prune(looksIn(cacheDirectory), LOOK_DAYS, (_name, info) => info.isFile())
+}
 
 async function save(host: Host, view: View, png: string): Promise<string> {
-  const directory = join(host.cacheDirectory, 'looks')
+  const directory = looksIn(host.cacheDirectory)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const file = join(directory, `${view.id}-${Date.now().toString(36)}-${++looks}.png`)
   await writeFile(file, png, { encoding: 'base64', mode: 0o600 })

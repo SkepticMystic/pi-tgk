@@ -192,7 +192,7 @@ function fullScreen(view: object) {
   }
   const component = new FullScreen({
     view: all,
-    views: { input: (_view: unknown, request: object) => sent.push(request), fitFull() {}, closeFull() {} },
+    views: { input: (_view: unknown, request: object) => sent.push(request), openFull() {}, fitFull() {}, closeFull() {} },
     screen: { cols: 80, rows: 24, redraw() {}, write() {} },
     theme,
     close() {},

@@ -1,6 +1,6 @@
 // pi-tgk: live charts, web pages, SVGs and images in the pi transcript, drawn by Terminal Graphics Kit.
 
-import { mkdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   copyToClipboard,
@@ -14,14 +14,25 @@ import { Value } from 'typebox/value'
 import { Card } from './card.ts'
 import { configPath, loadConfig } from './config.ts'
 import { FullScreen } from './fullscreen.ts'
-import { type Found, findTg, prune } from './install.ts'
+import { type Found, findTg } from './install.ts'
 import { transmit } from './kitty.ts'
 import { detectGraphics, Screen } from './screen.ts'
 import { KIND_NAMES, printable, type ShowInput, type Wanted, wantedFrom, wantedFromArgument } from './specs.ts'
-import { attachLooks, type Details, type Host, SHOW, show, showParameters, UPDATE, update, updateParameters } from './tools.ts'
+import {
+  attachLooks,
+  type Details,
+  ERRORS_REPORTED,
+  type Host,
+  pruneLooks,
+  SHOW,
+  show,
+  showParameters,
+  UPDATE,
+  update,
+  updateParameters,
+} from './tools.ts'
 import { type View, Views } from './views.ts'
 
-const KEEP_DAYS = 30
 const ENTRY = 'tgk-view'
 // Pictures to send again when pi leaves its fullscreen mode and prints the transcript.
 const REPLAYED = 8
@@ -37,7 +48,7 @@ export default function tgk(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined
   let background: string | null = config.background || null
   let found: Found | undefined
-  let fullScreen: View | undefined
+  let fullScreen = false
 
   const views = new Views({
     screen,
@@ -47,7 +58,6 @@ export default function tgk(pi: ExtensionAPI): void {
     copy: text => void copyToClipboard(text).catch(() => undefined),
     theme: () => ({ scheme: context?.mode === 'tui' ? (context.ui.theme.appearance ?? null) : null, background }),
     locate: async signal => {
-      mkdirSync(cacheDirectory, { recursive: true, mode: 0o700 })
       try {
         found = await findTg({
           tgPath: config.tgPath,
@@ -78,35 +88,27 @@ export default function tgk(pi: ExtensionAPI): void {
   }
 
   const open = async (view: View): Promise<void> => {
-    if (context?.mode !== 'tui' || fullScreen !== undefined) {
+    if (context?.mode !== 'tui' || fullScreen) {
       return
     }
     if (!screen.canDraw) {
       context.ui.notify(`Can't show live views here: ${screen.graphics.terminal}, ${screen.graphics.reason}.`, 'warning')
       return
     }
-    fullScreen = view
+    fullScreen = true
     try {
       await context.ui.custom<void>(
-        (_tui, theme, _keys, done) => {
-          const component = new FullScreen({ view, views, screen, theme, close: () => done() })
-          views.openFull(view, FullScreen.stage(screen)).catch((error: Error) => {
-            view.status = 'failed'
-            view.failure = error.message
-            screen.redraw()
-          })
-          return component
-        },
+        (_tui, theme, _keys, done) => new FullScreen({ view, views, screen, theme, close: () => done() }),
         { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left', margin: 0 } },
       )
     } finally {
-      fullScreen = undefined
+      fullScreen = false
       screen.redraw()
     }
   }
 
   const cardFor = (view: View, theme: Theme, last: unknown): Card => {
-    const options = { view, views, screen, theme, shortcut: config.shortcut, onOpen: (one: View) => void open(one) }
+    const options = { view, views, screen, theme, shortcut: config.shortcut, onOpen: open }
     if (last instanceof Card && last.options.view === view) {
       last.options = options
       last.invalidate()
@@ -193,7 +195,7 @@ export default function tgk(pi: ExtensionAPI): void {
     },
     renderResult: (result, { expanded }, theme, { isError }) => {
       const text = printableLines(textOf(result.content))
-      const failed = isError || text.includes('Errors reported')
+      const failed = isError || text.includes(ERRORS_REPORTED)
       return failed || expanded ? new Text(theme.fg(failed ? 'error' : 'muted', text), 1, 0) : new Container()
     },
   })
@@ -210,7 +212,7 @@ export default function tgk(pi: ExtensionAPI): void {
     if (wanted === undefined || details?.view === undefined) {
       return undefined
     }
-    return cardFor(views.get(details.view) ?? views.restore(details.view, wanted, details.cells), theme, undefined)
+    return cardFor(views.restore(details.view, wanted, details.cells), theme, undefined)
   })
 
   pi.registerCommand('tgk', {
@@ -246,21 +248,15 @@ export default function tgk(pi: ExtensionAPI): void {
       throw new Error('/tgk shows files and pages only in interactive mode.')
     }
     const wanted = wantedFromArgument(argument, ctx.cwd, path => readFileSync(path, 'utf8'))
-    const view = views.create(wanted)
-    try {
-      await views.using(view, async () => {
-        await views.run(view)
-        // The entry is saved once, so wait until the picture's size is known.
-        await views.settle(view, 8000)
-      })
-    } catch (error) {
-      views.forget(view)
-      throw error
-    }
-    if (view.failure !== undefined) {
-      views.forget(view)
-      throw new Error(view.failure)
-    }
+    const view = await views.create(wanted, async created => {
+      await views.run(created)
+      // The entry is saved once, so wait until the picture's size is known.
+      await views.settle(created)
+      if (created.failure !== undefined) {
+        throw new Error(created.failure)
+      }
+      return created
+    })
     pi.appendEntry<Entry>(ENTRY, { wanted, details: { view: view.id, cells: view.cells.inline } })
   }
 
@@ -305,7 +301,7 @@ export default function tgk(pi: ExtensionAPI): void {
           : `live views over ${mode === 'shm' ? 'shared memory' : 'inline PNG'} (${reason})`
     return [
       `Renderer: ${renderer}`,
-      ...(views.engine?.ok === false ? [`Browser engine: unavailable, so only images work. ${views.engine.message ?? ''}`] : []),
+      ...(views.engineProblem === undefined ? [] : [`Browser engine: unavailable, so only images work. ${views.engineProblem}`]),
       `Terminal: ${terminal}, ${draws}`,
       `Views: ${all.length}, ${all.filter(view => view.open).length} live`,
       `Settings: ${configPath(getAgentDir())}`,
@@ -366,7 +362,7 @@ export default function tgk(pi: ExtensionAPI): void {
 
   pi.on('session_start', async (_event, ctx) => {
     context = ctx
-    void prune(join(cacheDirectory, 'looks'), KEEP_DAYS)
+    void pruneLooks(cacheDirectory)
     if (problems.length > 0) {
       const message = `${configPath(getAgentDir())}: ${problems.join('; ')}`
       if (ctx.hasUI) {

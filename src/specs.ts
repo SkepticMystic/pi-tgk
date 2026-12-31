@@ -36,7 +36,7 @@ export const KIND_NAMES: Record<ViewKind, string> = {
 }
 
 /** Images and SVGs show at their natural size; charts and pages fill the space they're given. */
-export function keepsOwnSize(kind: ViewKind): boolean {
+export function keepsOwnSize(kind: ViewKind): kind is 'image' | 'svg' {
   return kind === 'image' || kind === 'svg'
 }
 
@@ -66,7 +66,7 @@ export function wantedFrom(input: ShowInput, cwd: string): Wanted {
       rejectFunctionText(chart, 'chart', 'pass the whole chart as a JavaScript string that assigns `option`')
     }
     const feed = input.feed?.trim() ? localPath(input.feed, cwd) : undefined
-    return { spec: { chart, ...(feed === undefined ? {} : { feed }) }, kind: 'chart', title: title ?? chartTitle(chart), height }
+    return { spec: { chart, feed }, kind: 'chart', title: title ?? chartTitle(chart), height }
   }
   const value = input[source]
   if (typeof value !== 'string' || value.trim() === '') {
@@ -79,13 +79,13 @@ export function wantedFrom(input: ShowInput, cwd: string): Wanted {
   if (source === 'svg') {
     return { spec: { svg: value }, kind: 'svg', title: title ?? markupTitle(value), height }
   }
-  const zoom = input.zoom === undefined ? {} : { zoom: input.zoom }
+  const { zoom } = input
   if (source === 'html') {
-    return { spec: { html: value, ...zoom }, kind: 'html', title: title ?? markupTitle(value), height }
+    return { spec: { html: value, zoom }, kind: 'html', title: title ?? markupTitle(value), height }
   }
   const url = pageAddress(value.trim(), cwd)
   const name = hostOf(url) || baseName(value.trim().replace(/^@|[?#].*$/gs, ''))
-  return { spec: { url, ...zoom }, kind: 'page', title: title ?? name, height }
+  return { spec: { url, zoom }, kind: 'page', title: title ?? name, height }
 }
 
 /** What `/tgk <argument>` shows: an address, an image, an HTML file, or a chart file. */
@@ -246,13 +246,13 @@ export function inlineCells(wanted: Wanted, width: number, screenRows: number, c
     return { cols, rows: clamp(Math.round(wanted.height), 2, Math.max(2, screenRows - 4)) }
   }
   const most = Math.max(MIN_ROWS, Math.min(screenRows - ROWS_KEPT, Math.round(screenRows * MOST_OF_SCREEN)))
-  if (wanted.kind === 'image' || wanted.kind === 'svg') {
+  if (keepsOwnSize(wanted.kind)) {
     return { cols, rows: most }
   }
   return { cols, rows: clamp(Math.round((cols * cell.width * ASPECT[wanted.kind]) / cell.height), MIN_ROWS, most) }
 }
 
-function clamp(value: number, low: number, high: number): number {
+export function clamp(value: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, value))
 }
 

@@ -40,39 +40,32 @@ export function chooseGraphics(env: Environment, config: Pick<Config, 'graphics'
   const inTmux = tmux !== undefined
   const terminal = inTmux ? terminalOf({ TERM: tmux.client, TERM_PROGRAM: tmux.client }) : terminalOf(env)
   const name = `${terminal ?? 'unrecognized terminal'}${inTmux ? ' in tmux' : ''}`
-  const none = (reason: string): Graphics => ({ mode: 'none', tmux: inTmux, terminal: name, reason })
+  const choice = (mode: Graphics['mode'], reason: string): Graphics => ({ mode, tmux: inTmux, terminal: name, reason })
   if (config.graphics === 'off') {
-    return none('turned off by the "graphics" setting')
+    return choice('none', 'turned off by the "graphics" setting')
   }
   if (inTmux && tmux.passthrough === 'off') {
-    return none('tmux blocks graphics; run: tmux set -g allow-passthrough all')
+    return choice('none', 'tmux blocks graphics; run: tmux set -g allow-passthrough all')
   }
   if (!inTmux && (env.ZELLIJ || env.STY)) {
-    return none('Zellij and screen don’t pass graphics through')
+    return choice('none', 'Zellij and screen don’t pass graphics through')
   }
   if (terminal === undefined && config.graphics !== 'on') {
-    return none('not known to draw Unicode placeholders; set "graphics": "on" to try anyway')
+    return choice('none', 'not known to draw Unicode placeholders; set "graphics": "on" to try anyway')
   }
   const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY)
   // With "on", tmux drops what a hidden window sends and says nothing.
   const lossy = tmux?.passthrough === 'on' ? '; tmux loses pictures sent while its window is hidden, unless allow-passthrough is "all"' : ''
   if (config.transport !== 'auto') {
-    return { mode: config.transport, tmux: inTmux, terminal: name, reason: `set by "transport"${lossy}` }
+    return choice(config.transport, `set by "transport"${lossy}`)
   }
   // A frame in shared memory leaks if the terminal never reads it, so use it only where it's known to work.
   const local = !remote && !inTmux && (terminal === 'Ghostty' || terminal === 'kitty')
-  return {
-    mode: local ? 'shm' : 'png',
-    tmux: inTmux,
-    terminal: name,
-    reason: `${local ? 'local terminal' : remote ? 'over SSH' : 'inline pixels'}${lossy}`,
-  }
+  return choice(local ? 'shm' : 'png', `${local ? 'local terminal' : remote ? 'over SSH' : 'inline pixels'}${lossy}`)
 }
 
-export async function detectGraphics(
-  config: Pick<Config, 'graphics' | 'transport'>,
-  env: Environment = process.env,
-): Promise<Graphics> {
+export async function detectGraphics(config: Pick<Config, 'graphics' | 'transport'>): Promise<Graphics> {
+  const { env } = process
   if (!env.TMUX) {
     return chooseGraphics(env, config)
   }
