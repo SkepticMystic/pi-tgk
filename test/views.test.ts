@@ -3,10 +3,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, test } from "vite-plus/test";
+import { afterEach, test, vi } from "vite-plus/test";
 import type { TUI } from "@earendil-works/pi-tui";
 import { Card } from "../src/card.ts";
 import { placeholderRows } from "../src/kitty.ts";
+import { Renderer } from "../src/renderer.ts";
 import { Screen } from "../src/screen.ts";
 import { wantedFrom } from "../src/specs.ts";
 import { attachLooks, close, type Host, show, update } from "../src/tools.ts";
@@ -665,6 +666,26 @@ test("running out of file descriptors is an error, not a crash", () => {
     timeout: 8000,
   });
   assert.match(out, /Couldn't start .*EMFILE false/);
+});
+
+test("the renderer gives its memory back, unless the user has set that up", async () => {
+  const thresholds: unknown[] = [];
+  const cacheDirectory = mkdtempSync(join(tmpdir(), "pi-tgk-"));
+  for (const own of [undefined, "5"]) {
+    vi.stubEnv("MALLOC_MMAP_THRESHOLD_", own);
+    const renderer = new Renderer({
+      locate: async () => FAKE,
+      cacheDirectory,
+      onReady: ({ malloc }) => thresholds.push(malloc),
+      onEvent: () => {},
+      onDown: () => {},
+    });
+    await renderer.start();
+    await renderer.stop();
+  }
+  vi.unstubAllEnvs();
+  rmSync(cacheDirectory, { recursive: true, force: true });
+  assert.deepEqual(thresholds, ["1048576", "5"]);
 });
 
 test("a start after a stop is not cancelled by it", async () => {

@@ -21,6 +21,7 @@ say({
   version: "0.2.0",
   cell: { width: 10, height: 20 },
   ratio: 1,
+  malloc: process.env.MALLOC_MMAP_THRESHOLD_,
 });
 say({ event: "ladybird", ok: true });
 // Charts can ask for bad behavior: {"fake": "late-layout" | "wrong-frame" | "slow" | "animated" | "fatal"}.

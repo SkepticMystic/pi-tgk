@@ -7,6 +7,9 @@ import { mkdirSync } from "node:fs";
 const HELLO_MS = 8000;
 const EXIT_MS = 2000;
 const STDERR_KEPT = 600;
+// glibc stops giving large buffers back once it has freed one, and tg makes a new one for every frame. With a
+// fixed threshold it always gives them back. Other systems ignore this, and tg doesn't pass it on to the browser.
+const MALLOC = { MALLOC_MMAP_THRESHOLD_: String(1024 * 1024) };
 const PROTOCOL = { major: 1, minor: 3 };
 
 /** Whether pi-tgk can use a `tg` that announces this protocol. */
@@ -89,6 +92,7 @@ export class Renderer {
     // Not detached: tg reads the cell size from the controlling terminal.
     const child = spawn(tg, ["serve", "--cache", this.#handlers.cacheDirectory], {
       stdio: ["pipe", "pipe", "pipe"],
+      env: { ...MALLOC, ...process.env },
     });
     if (child.pid === undefined) {
       // When Node runs out of file descriptors, the child has no streams to listen to, only this error.
