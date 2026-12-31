@@ -64,6 +64,7 @@ export default function tgk(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined;
   let background: string | null = config.background || null;
   let found: Found | undefined;
+  let closing = false;
   /** The view that is full screen, and how to leave it. */
   let shown: { view: View; close?: () => void } | undefined;
 
@@ -175,6 +176,39 @@ export default function tgk(pi: ExtensionAPI): void {
   };
 
   // ── Tools ──────────────────────────────────────────────────────────────────────────────────
+
+  let warming = false;
+  /**
+   * Starts the renderer ahead of a call. It looks for tg by itself first, because a download has to wait for the
+   * call: the user may still refuse it, and it's the call that shows progress and says what went wrong.
+   */
+  const warmUp = async () => {
+    if (warming || closing || views.renderer.running || !screen.canDraw) {
+      return;
+    }
+    warming = true;
+    try {
+      await findTg({ tgPath: config.tgPath, install: "never", home: join(home, "releases") });
+      if (!closing) {
+        await views.renderer.start();
+      }
+    } catch {
+      // The call runs into the same problem and reports it.
+    } finally {
+      warming = false;
+    }
+  };
+
+  // Writing the call takes the model seconds, which is more than the renderer needs to start. Drawing the call
+  // would be too eager a signal: pi also does that for every old call in a session it resumes.
+  pi.on("message_update", ({ message, assistantMessageEvent: event }) => {
+    if (event.type === "toolcall_start" && message.role === "assistant") {
+      const part = message.content[event.contentIndex];
+      if (part?.type === "toolCall" && part.name === SHOW) {
+        void warmUp();
+      }
+    }
+  });
 
   pi.registerTool({
     name: SHOW,
@@ -445,7 +479,6 @@ export default function tgk(pi: ExtensionAPI): void {
     }
   };
   let matching: NodeJS.Timeout | undefined;
-  let closing = false;
   // pi invalidates everything for many reasons, so look again only once things are quiet. The
   // background has to be asked for each time: it decides whether charts are light or dark.
   const matchTheme = () => {

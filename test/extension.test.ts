@@ -258,6 +258,26 @@ test("closing with a dialog open answers it, so the page can carry on", async ()
   );
 });
 
+test("the renderer starts while the model writes its call, but not for calls that are only drawn", async () => {
+  const pi = await load();
+  const writing = (name: string) =>
+    pi.events.get("message_update")!(
+      {
+        message: { role: "assistant", content: [{ type: "toolCall", name }] },
+        assistantMessageEvent: { type: "toolcall_start", contentIndex: 0 },
+      },
+      pi.ctx,
+    );
+  writing("bash");
+  const call = { executionStarted: false, isPartial: true, expanded: false, args: {} };
+  pi.tools.get("tgk_show").renderCall({}, pi.theme, call);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(pi.requests(), []);
+  writing("tgk_show");
+  await until(() => pi.requests().some((request) => request.op === "theme"));
+  assert.ok(pi.requests().every((request) => request.op !== "open"));
+});
+
 test("regular mode borrows the mouse and always gives it back", async () => {
   const pi = await load({ mode: "regular" });
   const args = { chart: {} };
