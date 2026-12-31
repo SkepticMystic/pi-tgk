@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vite-plus/test'
 import type { TUI } from '@earendil-works/pi-tui'
 import { Card } from '../src/card.ts'
 import { Screen } from '../src/screen.ts'
@@ -397,7 +397,10 @@ test('views behind full screen slow down and hold their frames until it closes',
   await until(() => sent(covered.id, 'ack').length === 2)
   assert.deepEqual(
     sent(covered.id, 'ack').map(({ shown, credit }) => [shown, credit]),
-    [[true, true], [true, false]],
+    [
+      [true, true],
+      [true, false],
+    ],
   )
   // A tool call made meanwhile still finishes.
   const added = await shown()

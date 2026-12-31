@@ -573,7 +573,7 @@ export class Views {
       case 'dialog':
         view.dialog = {
           kind: event.kind === 'confirm' || event.kind === 'prompt' ? event.kind : 'alert',
-          message: String(event.message ?? ''),
+          message: text(event.message) ?? '',
           answer: text(event.default) ?? '',
         }
         break
@@ -654,7 +654,7 @@ export class Views {
   }
 
   #dropSnapshots(): void {
-    for (const finish of [...this.#snapshots.values()]) {
+    for (const finish of this.#snapshots.values()) {
       finish(undefined)
     }
   }
@@ -706,7 +706,7 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pr
 }
 
 function wake(view: View): void {
-  for (const waiter of [...view.waiters]) {
+  for (const waiter of view.waiters) {
     waiter()
   }
 }

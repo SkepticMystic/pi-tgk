@@ -159,11 +159,7 @@ async function removeOld(home: string): Promise<void> {
   // Tells other versions of pi-tgk that this release is still in use.
   const now = new Date()
   await utimes(join(home, TGK_VERSION), now, now).catch(() => undefined)
-  await prune(
-    home,
-    UNUSED_DAYS,
-    name => name !== TGK_VERSION && /^\d+\.\d+\.\d+/.test(name) && isIdle(join(home, name)),
-  )
+  await prune(home, UNUSED_DAYS, name => name !== TGK_VERSION && /^\d+\.\d+\.\d+/.test(name) && isIdle(join(home, name)))
 }
 
 /** Whether no process is running from `directory`. If that can't be told, assumes one is. */

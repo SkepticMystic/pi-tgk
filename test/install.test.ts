@@ -20,7 +20,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vite-plus/test'
 import { findTg, TGK_VERSION } from '../src/install.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'pi-tgk-install-'))
@@ -33,7 +33,7 @@ let downloads = 0
 let sha256 = ''
 const path = process.env.PATH
 
-before(async () => {
+beforeAll(async () => {
   mkdirSync(join(root, name, 'bin'), { recursive: true })
   writeFileSync(join(root, name, 'bin', 'tg'), '#!/bin/sh\n')
   chmodSync(join(root, name, 'bin', 'tg'), 0o755)
@@ -50,7 +50,7 @@ before(async () => {
   // Hide any real tg, but keep the tools that unpack archives.
   process.env.PATH = '/usr/bin:/bin'
 })
-after(() => {
+afterAll(() => {
   server.close()
   process.env.PATH = path
   rmSync(root, { recursive: true, force: true })

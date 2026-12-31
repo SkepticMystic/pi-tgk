@@ -20,21 +20,21 @@ The first time a view is shown, pi-tgk downloads the tgk renderer from its GitHu
 
 Ask for what you want to see:
 
-- *"Benchmark the three parsers and chart the results."*
-- *"Show me localhost:5173 while you fix the header spacing."*
-- *"Draw the request flow as an SVG."*
-- *"Chart `runs/latest/metrics.jsonl` and keep it live."*
+- _"Benchmark the three parsers and chart the results."_
+- _"Show me localhost:5173 while you fix the header spacing."_
+- _"Draw the request flow as an SVG."_
+- _"Chart `runs/latest/metrics.jsonl` and keep it live."_
 
 Or show something yourself:
 
-| Command | What it does |
-|---|---|
-| `/tgk report.html` | Shows a file: a page, an image, or an [ECharts](https://echarts.apache.org) option in `.json` or `.js` |
-| `/tgk localhost:3000` | Shows a web page |
-| `/tgk shot.png --height 20` | Shows anything at a height you choose, in rows |
-| `/tgk open` | Picks a view to open full screen |
-| `/tgk status` | Checks the terminal and the renderer, downloading it if needed |
-| `/tgk stop` | Freezes every view and stops the renderer |
+| Command                     | What it does                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `/tgk report.html`          | Shows a file: a page, an image, or an [ECharts](https://echarts.apache.org) option in `.json` or `.js` |
+| `/tgk localhost:3000`       | Shows a web page                                                                                       |
+| `/tgk shot.png --height 20` | Shows anything at a height you choose, in rows                                                         |
+| `/tgk open`                 | Picks a view to open full screen                                                                       |
+| `/tgk status`               | Checks the terminal and the renderer, downloading it if needed                                         |
+| `/tgk stop`                 | Freezes every view and stops the renderer                                                              |
 
 **To open a view full screen**, click it, or press `Ctrl+Alt+G` for the latest one. Clicking works in pi's fullscreen mode; in regular mode, use the shortcut or `/tgk open`. `Esc` returns.
 
@@ -42,9 +42,9 @@ On pages, `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctr
 
 ## What the model gets
 
-| Tool | Purpose |
-|---|---|
-| `tgk_show` | Show a `chart`, `url`, `html`, `svg` or `image` |
+| Tool         | Purpose                                                           |
+| ------------ | ----------------------------------------------------------------- |
+| `tgk_show`   | Show a `chart`, `url`, `html`, `svg` or `image`                   |
 | `tgk_update` | Merge a chart option, append points, or navigate or reload a page |
 
 Errors from the chart or page come back in the result. With `look: true` the model also gets a PNG, so it can check its own work. A bundled skill, `tgk-visualize`, has charting advice that loads only when it's needed.
@@ -67,18 +67,18 @@ Only Ghostty 1.3 on Linux has been tested with pi-tgk so far. The others are [su
 
 Optional, in `~/.pi/agent/tgk.json`. Run `/reload` after editing.
 
-| Setting | Default | |
-|---|---|---|
-| `tgPath` | `""` | Your own `tg` binary: an absolute path, or one starting with `~/` |
-| `install` | `"auto"` | `"never"` turns off the download |
-| `graphics` | `"auto"` | `"on"` to try an unrecognized terminal, `"off"` for still pictures |
-| `transport` | `"auto"` | `"shm"` (shared memory, local only) or `"png"` |
-| `liveViews` | `6` | How many views run at once. Older ones keep their last picture |
-| `idleMinutes` | `10` | When an untouched view freezes. Web pages and live feeds don't |
-| `motion` | `true` | `false` stops charts from animating |
-| `background` | `""` | Terminal background as `#rrggbb`, if detection is wrong |
-| `confirm` | `"remote"` | Ask before the model shows a URL on another machine. `"always"` asks for every view, `"never"` for none |
-| `shortcut` | `"ctrl+alt+g"` | Opens the latest view. `""` turns it off |
+| Setting       | Default        |                                                                                                         |
+| ------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `tgPath`      | `""`           | Your own `tg` binary: an absolute path, or one starting with `~/`                                       |
+| `install`     | `"auto"`       | `"never"` turns off the download                                                                        |
+| `graphics`    | `"auto"`       | `"on"` to try an unrecognized terminal, `"off"` for still pictures                                      |
+| `transport`   | `"auto"`       | `"shm"` (shared memory, local only) or `"png"`                                                          |
+| `liveViews`   | `6`            | How many views run at once. Older ones keep their last picture                                          |
+| `idleMinutes` | `10`           | When an untouched view freezes. Web pages and live feeds don't                                          |
+| `motion`      | `true`         | `false` stops charts from animating                                                                     |
+| `background`  | `""`           | Terminal background as `#rrggbb`, if detection is wrong                                                 |
+| `confirm`     | `"remote"`     | Ask before the model shows a URL on another machine. `"always"` asks for every view, `"never"` for none |
+| `shortcut`    | `"ctrl+alt+g"` | Opens the latest view. `""` turns it off                                                                |
 
 There are no project settings, because `tgPath` names a program to run.
 
@@ -105,7 +105,7 @@ Start with `/tgk status`.
 
 ```bash
 npm install
-npm run check        # typecheck and tests
+npm run check        # format, lint, types and tests
 pi -e ./src/index.ts # try it
 ```
 

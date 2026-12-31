@@ -15,11 +15,11 @@ Keep one idea per view, and add a sentence on what to notice instead of repeatin
 
 ```json
 {
-  "title": {"text": "p95 latency by endpoint", "left": "center"},
-  "tooltip": {"trigger": "axis"},
-  "xAxis": {"type": "category", "data": ["/search", "/login", "/pay"]},
-  "yAxis": {"type": "value", "name": "ms"},
-  "series": [{"type": "bar", "data": [340, 120, 95]}]
+  "title": { "text": "p95 latency by endpoint", "left": "center" },
+  "tooltip": { "trigger": "axis" },
+  "xAxis": { "type": "category", "data": ["/search", "/login", "/pay"] },
+  "yAxis": { "type": "value", "name": "ms" },
+  "series": [{ "type": "bar", "data": [340, 120, 95] }]
 }
 ```
 

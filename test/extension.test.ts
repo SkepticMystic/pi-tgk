@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, test } from 'node:test'
+import { afterEach, test, vi } from 'vite-plus/test'
 import { type Component, type TuiMouseEvent, visibleWidth } from '@earendil-works/pi-tui'
 import tgk from '../src/index.ts'
 
@@ -255,17 +255,17 @@ test('charts follow the terminal from dark to light', async () => {
   await until(() => themes().at(-1) === '#ffffff')
 })
 
-test('the terminal is never asked for its colors once pi stops reading the replies', async t => {
+test('the terminal is never asked for its colors once pi stops reading the replies', async () => {
   process.env.FAKE_TG = 'slow-exit'
   const pi = await load()
   await until(() => pi.queries() === 1)
   await pi.show({ chart: {} })
   // pi's own TUI has stopped, but another extension's session_shutdown handler is still running.
-  const paused = t.mock.method(process.stdin, 'isPaused', () => true)
+  const paused = vi.spyOn(process.stdin, 'isPaused').mockImplementation(() => true)
   pi.widget().invalidate()
   await new Promise(resolve => setTimeout(resolve, 150))
   assert.equal(pi.queries(), 1)
-  paused.mock.restore()
+  paused.mockRestore()
   // Leaving fullscreen mode invalidates the widget just before session_shutdown, and the renderer takes its time.
   pi.widget().invalidate()
   const started = Date.now()
@@ -277,7 +277,7 @@ test('the terminal is never asked for its colors once pi stops reading the repli
   assert.equal(pi.queries(), 1)
 })
 
-test('on quitting, pictures are sent after everything else pi prints', async t => {
+test('on quitting, pictures are sent after everything else pi prints', async () => {
   const pi = await load()
   await pi.show({ chart: {} })
   await until(() => pi.requests().some(request => request.op === 'ack'))
@@ -287,9 +287,9 @@ test('on quitting, pictures are sent after everything else pi prints', async t =
   assert.equal(added.length, 1)
   process.off('exit', added[0]!)
   const out: string[] = []
-  const write = t.mock.method(process.stdout, 'write', ((data: string) => out.push(data) > 0) as never)
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation(((data: string) => out.push(data) > 0) as never)
   added[0]!(0)
-  write.mock.restore()
+  write.mockRestore()
   assert.match(out.join(''), /\x1b_Ga=T/)
 })
 

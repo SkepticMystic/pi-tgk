@@ -55,7 +55,8 @@ export function chooseGraphics(env: Environment, config: Pick<Config, 'graphics'
   }
   const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY)
   // With "on", tmux drops what a hidden window sends and says nothing.
-  const lossy = tmux?.passthrough === 'on' ? '; tmux loses pictures sent while its window is hidden, unless allow-passthrough is "all"' : ''
+  const lossy =
+    tmux?.passthrough === 'on' ? '; tmux loses pictures sent while its window is hidden, unless allow-passthrough is "all"' : ''
   if (config.transport !== 'auto') {
     return choice(config.transport, `set by "transport"${lossy}`)
   }

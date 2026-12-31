@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vite-plus/test'
 import { pathToFileURL } from 'node:url'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { browse } from '../src/browser.ts'
@@ -54,7 +54,12 @@ test('graphics need a terminal that draws placeholders', () => {
   assert.equal(chooseGraphics({ TERM_PROGRAM: 'WezTerm' }, auto).mode, 'none')
   assert.equal(chooseGraphics({ TERM_PROGRAM: 'WezTerm' }, { ...auto, graphics: 'on' }).mode, 'png')
   assert.equal(chooseGraphics({ TERM_PROGRAM: 'ghostty' }, { ...auto, graphics: 'off' }).mode, 'none')
-  for (const client of ['xterm-ghostty', 'ghostty 1.3.1 xterm-ghostty', 'iTerm2 3.6.1 xterm-256color', 'kitty(0.43.1) xterm-kitty']) {
+  for (const client of [
+    'xterm-ghostty',
+    'ghostty 1.3.1 xterm-ghostty',
+    'iTerm2 3.6.1 xterm-256color',
+    'kitty(0.43.1) xterm-kitty',
+  ]) {
     assert.equal(chooseGraphics({}, auto, { client, passthrough: 'all' }).mode, 'png', client)
   }
   assert.equal(chooseGraphics({}, auto, { client: 'WezTerm 2025 xterm-256color', passthrough: 'all' }).mode, 'none')
