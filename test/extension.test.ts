@@ -71,6 +71,7 @@ async function load({
   };
   const tui = {
     mode,
+    addInputListener: () => () => {},
     requestRender() {},
     invalidate: () => {
       refreshes += 1;

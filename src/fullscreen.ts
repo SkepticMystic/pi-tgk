@@ -39,6 +39,8 @@ const MENU_ROOM = 12;
 
 export class FullScreen implements Component {
   readonly capturesViewportInput = true;
+  /** Kept up to date by pi. A dialog on top of the view takes the focus. */
+  focused = false;
   readonly #view: View;
   readonly #views: Views;
   readonly #screen: Screen;
@@ -46,6 +48,7 @@ export class FullScreen implements Component {
   readonly #close: () => void;
   readonly #browse: (url: string) => Promise<string>;
   readonly #ownsMouse: boolean;
+  #ignoreMouse: (() => void) | undefined;
   /** Whether the terminal reports the mouse in pixels. */
   readonly #pixels: boolean;
   /** The screen size when the cell size was last asked for. */
@@ -57,7 +60,7 @@ export class FullScreen implements Component {
   #choice = 0;
   /** The menu that `#choice` belongs to. */
   #menu: View["menu"];
-  /** The picture and the space around it, kept because every mouse movement makes pi render again. */
+  /** The picture and the space around it, kept because pi renders far more often than they change. */
   #body: readonly string[] = [];
   #bodyKey = "";
   #offset = { x: 0, y: 0 };
@@ -85,6 +88,10 @@ export class FullScreen implements Component {
     this.#ownsMouse = options.screen.tui?.mode === "regular";
     this.#pixels = this.#ownsMouse && reportsPixels(options.screen);
     if (this.#ownsMouse) {
+      // Before it gets to handleInput(): pi draws everything again after that, and few movements change anything.
+      this.#ignoreMouse = options.screen.tui?.addInputListener((data) =>
+        this.focused && this.#mouseReport(data) ? { consume: true } : undefined,
+      );
       this.#screen.write(this.#pixels ? MOUSE_ON + MOUSE_PIXELS : MOUSE_ON);
       process.once("exit", this.#restoreMouse);
     }
@@ -100,6 +107,7 @@ export class FullScreen implements Component {
       // Straight to stdout: when pi is shutting down, the screen is already detached.
       this.#restoreMouse();
       process.off("exit", this.#restoreMouse);
+      this.#ignoreMouse?.();
     }
     this.#views.closeFull(this.#view);
   }
@@ -372,14 +380,7 @@ export class FullScreen implements Component {
       data = this.#half + data;
     }
     this.#half = "";
-    const mouse = SGR_MOUSE.exec(data);
-    if (mouse !== null) {
-      this.#rawMouse(
-        Number(mouse[1]),
-        Number(mouse[2]) - 1,
-        Number(mouse[3]) - 1,
-        mouse[4] === "m",
-      );
+    if (this.#mouseReport(data)) {
       return;
     }
     this.#notice = undefined;
@@ -460,7 +461,10 @@ export class FullScreen implements Component {
       return { handled: true, render: false };
     }
     if (event.type === "press") {
-      this.#notice = undefined;
+      if (this.#notice !== undefined) {
+        this.#notice = undefined;
+        this.#screen.redraw();
+      }
       const hit = this.#hits.find(
         ({ row, from, to }) => Math.floor(event.y) === row && event.x >= from && event.x < to,
       );
@@ -515,6 +519,16 @@ export class FullScreen implements Component {
       this.#views.input(this.#view, { op: "pointer", kind: "leave", ...at });
     }
     this.#inside = inside || this.#pressed;
+  }
+
+  /** Handles what the terminal sent if it's about the mouse. */
+  #mouseReport(data: string): boolean {
+    const mouse = SGR_MOUSE.exec(data);
+    if (mouse === null) {
+      return false;
+    }
+    this.#rawMouse(Number(mouse[1]), Number(mouse[2]) - 1, Number(mouse[3]) - 1, mouse[4] === "m");
+    return true;
   }
 
   /** `left` and `top` count from 0, in pixels or cells. */

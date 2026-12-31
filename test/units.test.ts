@@ -441,7 +441,7 @@ test("Ctrl+C copies from a running page, and closes anything else", () => {
 test("the mouse is followed to the pixel where the terminal can", () => {
   const before = getCellDimensions();
   const ghostty = {
-    tui: { mode: "regular" },
+    tui: { mode: "regular", addInputListener: () => () => {} },
     graphics: { pixelMouse: true },
   };
   const move = ({ component, sent }: Opened, x: number, y: number) => {
@@ -481,6 +481,48 @@ test("the mouse is followed to the pixel where the terminal can", () => {
     stdout.mockRestore();
     setCellDimensions(before);
   }
+});
+
+test("in regular mode the mouse doesn't make pi draw, unless it changed something", async () => {
+  const listeners = new Set<(data: string) => { consume?: boolean } | undefined>();
+  let redraws = 0;
+  const { component, sent, footer } = fullScreen(
+    { kind: "page", page: { url: "https://a.com" } },
+    {
+      tui: {
+        mode: "regular",
+        addInputListener: (listener: (data: string) => undefined) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+      graphics: { pixelMouse: false },
+      redraw: () => {
+        redraws += 1;
+      },
+    },
+  );
+  const consumed = (data: string) => [...listeners].some((listener) => listener(data)?.consume);
+  const move = "\x1b[<35;6;6M";
+  assert.equal(consumed(move), false, "a dialog on top has the focus");
+  component.focused = true;
+  assert.equal(consumed(move), true);
+  assert.equal(consumed("a"), false);
+  assert.deepEqual([sent.length, sent[0]!.kind, redraws], [1, "move", 0]);
+
+  const toolbar = component.render(80)[0]!;
+  const press = (x: number, y: number) => consumed(`\x1b[<0;${x + 1};${y + 1}M`);
+  press(visibleWidth(toolbar.slice(0, toolbar.indexOf("browser"))), 0);
+  await vi.waitUntil(() => footer().startsWith("opened https://a.com"));
+  redraws = 0;
+  press(5, 5);
+  assert.equal(redraws, 1);
+  assert.doesNotMatch(footer(), /^opened/);
+
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  component.dispose();
+  stdout.mockRestore();
+  assert.equal(listeners.size, 0);
 });
 
 test("a scaled-down image says so", () => {
