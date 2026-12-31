@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test, vi } from "vite-plus/test";
-import { type Component, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, Markdown, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import tgk from "../src/index.ts";
 
 type Handler = (...args: any[]) => any;
@@ -23,8 +23,12 @@ afterEach(async () => {
   Object.assign(process.env, saved);
 });
 
-async function load({ mode = "fullscreen", config = {}, term = "ghostty" } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "pi-tgk-ext-"));
+async function load({
+  mode = "fullscreen",
+  config = {},
+  term = "ghostty",
+  directory = mkdtempSync(join(tmpdir(), "pi-tgk-ext-")),
+} = {}) {
   const log = join(directory, "requests");
   for (const name of [
     "TMUX",
@@ -56,6 +60,8 @@ async function load({ mode = "fullscreen", config = {}, term = "ghostty" } = {})
   const written: string[] = [];
   let queries = 0;
   let renderer: Handler = () => {};
+  let transformer: Handler = () => {};
+  let refreshes = 0;
   let background = { r: 30, g: 30, b: 46 };
   const theme = {
     appearance: "dark",
@@ -65,6 +71,9 @@ async function load({ mode = "fullscreen", config = {}, term = "ghostty" } = {})
   const tui = {
     mode,
     requestRender() {},
+    invalidate: () => {
+      refreshes += 1;
+    },
     terminal: { rows: 40, columns: 100, write: (data: string) => written.push(data) },
     queryTerminalColors: async () => {
       queries += 1;
@@ -104,6 +113,9 @@ async function load({ mode = "fullscreen", config = {}, term = "ghostty" } = {})
     registerEntryRenderer: (_type: string, handler: Handler) => {
       renderer = handler;
     },
+    registerMarkdownTransformer: (handler: Handler) => {
+      transformer = handler;
+    },
     appendEntry: (_type: string, data: unknown) => entries.push({ data }),
     on: (name: string, handler: Handler) => events.set(name, handler),
   } as never);
@@ -135,6 +147,14 @@ async function load({ mode = "fullscreen", config = {}, term = "ghostty" } = {})
     draw,
     directory,
     entry: (value: unknown) => renderer(value, { expanded: false }, theme) as Component,
+    reply: (markdown: string, context: object = {}): string =>
+      transformer(markdown, {
+        messageType: "assistant",
+        isStreaming: false,
+        availableWidth: 98,
+        ...context,
+      }),
+    refreshes: () => refreshes,
     overlay: () => overlay,
     widget: () => widget!,
     queries: () => queries,
@@ -364,6 +384,87 @@ test("/tgk open names views as their cards do", async () => {
   assert.equal(offered[1], `Chart (${chart})`);
 });
 
+const CHART = '```echarts\n{"title":{"text":"Speed"},"series":[]}\n```';
+const drawnRows = (markdown: string) =>
+  new Markdown(markdown, 1, 0, {
+    code: (text: string) => text,
+    codeBlock: (text: string) => text,
+    codeBlockBorder: (text: string) => text,
+  } as never).render(100);
+
+test("a chart in a reply is drawn between its paragraphs, once its block is complete", async () => {
+  const pi = await load();
+  const streaming = { isStreaming: true };
+  const half = pi.reply('Before\n```echarts\n{"title":', streaming);
+  assert.match(half, /^Before\n\n`◆ preparing a view…`$/);
+  // The closing fence may still be growing.
+  assert.match(pi.reply(CHART, streaming), /preparing/);
+  assert.equal(pi.requests().filter(({ op }) => op === "open").length, 0);
+  const reply = `Before\n${CHART}\nAfter`;
+  pi.reply(reply, streaming);
+  await until(() => pi.refreshes() > 0 && /ctrl\+alt\+g to expand/.test(pi.reply(reply)));
+  const lines = drawnRows(pi.reply(reply));
+  assert.ok(lines.every((line) => visibleWidth(line) <= 100));
+  const pictures = lines.filter((line) => line.includes("\u{10EEEE}"));
+  assert.ok(pictures.length > 5);
+  assert.equal(pictures[0]!.split("\u{10EEEE}").length - 1, 98);
+  assert.match(lines[2]!, /◆ Chart · Speed/);
+  assert.match(lines[0]!, /^ Before/);
+  assert.match(lines.at(-1)!, /^ After/);
+  assert.equal(lines.at(-2)!.trim(), "");
+  // Drawn many times, but opened once.
+  assert.equal(pi.requests().filter(({ op }) => op === "open").length, 1);
+});
+
+test("a resumed reply shows its saved picture and runs only when opened", async () => {
+  const pi = await load();
+  const saved = { messageId: "m1" };
+  await until(() => /to expand/.test(pi.reply(CHART)));
+  await pi.events.get("session_shutdown")!({ reason: "reload" });
+  const opened = () => pi.requests().filter(({ op }) => op === "open").length;
+  assert.equal(opened(), 1);
+  const again = await load({ directory: pi.directory });
+  assert.match(again.reply(CHART, saved), /Chart · Speed.*ctrl\+alt\+g to load/);
+  assert.match(again.reply(CHART, saved), /\u{10EEEE}/u);
+  await until(() => again.written.some((data) => data.includes("\x1b_Ga=T")));
+  assert.equal(opened(), 1);
+  // One whose picture is gone has only its title.
+  const other = '```echarts\n{"series":[1]}\n```';
+  assert.match(again.reply(other, saved), /^`◆ Chart +ctrl\+alt\+g to load`$/);
+});
+
+test("blocks that can't be drawn stay readable and say why", async () => {
+  const pi = await load();
+  assert.match(pi.reply("```tgk\n{oops\n```"), /^```tgk\n{oops\n```\n\n`✗ .*JSON/);
+  assert.match(pi.reply('```tgk\n{"svg":5}\n```'), /✗ A tgk block must hold/);
+  const fatal = '```echarts\n{"fake":"fatal"}\n```';
+  await until(() => pi.reply(fatal).includes("✗ bad"));
+  assert.ok(pi.reply(fatal).startsWith(fatal));
+  assert.doesNotMatch(pi.reply(fatal), /\x1b/);
+  for (const other of ["```json\n{}\n```", "text ```echarts text", "```echarts\n{}"]) {
+    assert.equal(pi.reply(other), other);
+  }
+});
+
+test("replies never show what needs approval, and stay as written without graphics", async () => {
+  const remote = '```tgk\n{"url":"https://example.com"}\n```';
+  const pi = await load();
+  assert.equal(pi.reply(remote), remote);
+  await close!();
+  const strict = await load({ config: { confirm: "always" } });
+  assert.equal(strict.reply(CHART), CHART);
+  await close!();
+  const plain = await load({ term: "WezTerm" });
+  assert.equal(plain.reply(CHART), CHART);
+  const rules = async (from: typeof pi) => {
+    const systemPromptOptions = { toolGuidelines: { tgk_show: ["a"] } };
+    await from.events.get("before_agent_start")!({ systemPromptOptions });
+    await from.events.get("before_agent_start")!({ systemPromptOptions });
+    return systemPromptOptions.toolGuidelines.tgk_show.length;
+  };
+  assert.deepEqual([await rules(pi), await rules(strict), await rules(plain)], [2, 1, 1]);
+});
+
 test("unsupported terminals say so and never receive graphics", async () => {
   const pi = await load({ term: "WezTerm" });
   const args = { chart: {} };
@@ -378,7 +479,7 @@ test("shutdown finishes even when nothing else keeps the process alive", () => {
   const script = `
     import tgk from ${JSON.stringify(join(import.meta.dirname, "../src/index.ts"))}
     const events = new Map(), tools = new Map(), no = () => {}
-    tgk({ registerTool: t => tools.set(t.name, t), registerCommand: no, registerShortcut: no, registerEntryRenderer: no, on: (n, h) => events.set(n, h) })
+    tgk({ registerTool: t => tools.set(t.name, t), registerCommand: no, registerShortcut: no, registerEntryRenderer: no, registerMarkdownTransformer: no, on: (n, h) => events.set(n, h) })
     const ctx = { cwd: '/', mode: 'print', hasUI: false, ui: { setStatus: no } }
     await events.get('session_start')({}, ctx)
     await tools.get('tgk_show').execute('id', { chart: {} }, undefined, undefined, ctx)

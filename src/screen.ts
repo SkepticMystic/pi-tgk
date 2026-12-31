@@ -2,9 +2,9 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { TUI } from "@earendil-works/pi-tui";
+import type { TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 import type { Config } from "./config.ts";
-import { type Cells, type Pixels, remove, transmit } from "./kitty.ts";
+import { type Cells, imageIn, type Pixels, remove, transmit } from "./kitty.ts";
 
 const run = promisify(execFile);
 const DRAIN_MS = 1000;
@@ -150,6 +150,29 @@ export class Screen {
 
   redraw(): void {
     this.#tui?.requestRender();
+  }
+
+  /** Redraws everything, including replies, which pi otherwise keeps as they were first drawn. */
+  refresh(): void {
+    this.#tui?.invalidate();
+    this.redraw();
+  }
+
+  /**
+   * The images with at least one row on the screen, or undefined if pi can't say. In regular mode the screen is
+   * the end of the transcript: only the terminal knows when the user has scrolled back.
+   */
+  get imagesShown(): Set<number> | undefined {
+    const tui = this.#tui as
+      | (Partial<Pick<TuiAltScreen, "getScreenLines">> &
+          Partial<Pick<TuiMainScreen, "captureRenderState">>)
+      | undefined;
+    let lines = tui?.getScreenLines?.();
+    if (lines === undefined) {
+      const state = tui?.captureRenderState?.();
+      lines = state?.previousLines.slice(state.previousViewportTop);
+    }
+    return lines && new Set(lines.map(imageIn).filter((id) => id !== undefined));
   }
 
   /** Returns false if there is no terminal to draw on. */

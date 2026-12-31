@@ -493,6 +493,62 @@ test("a menu starts at its current value, and again when it is replaced", () => 
   assert.deepEqual(sent[1], { op: "menu", item: 2 });
 });
 
+test("dialogs can be answered with the mouse", () => {
+  for (const [kind, label, accept] of [
+    ["confirm", "[ Enter: OK ]", true],
+    ["prompt", "[ Esc: Cancel ]", false],
+    ["alert", "[ Enter: Continue ]", true],
+  ] as const) {
+    const { view, component, sent, footer } = fullScreen({
+      dialog: { kind, message: "Sure? 日本 ".repeat(20), answer: "me" },
+    });
+    const line = footer();
+    const x = visibleWidth(line.slice(0, line.indexOf(label)));
+    const press = (at: number) => component.handleInput(`\x1b[<0;${at + 1};24M`);
+    press(x - 1);
+    assert.deepEqual(sent, [], kind);
+    press(x + visibleWidth(label) - 1);
+    press(x);
+    assert.deepEqual(sent, [{ op: "dialog", accept, text: "me" }], kind);
+    assert.equal(view.dialog, undefined);
+  }
+});
+
+test("a long menu shows what fits, and every option can be reached with the mouse", () => {
+  const menu = Array.from({ length: 40 }, (_, id) => ({
+    id,
+    label: `option ${id}`,
+    selected: id === 20,
+    enabled: true,
+  }));
+  const { component, sent, footer } = fullScreen({ menu });
+  const press = (label: string) => {
+    const line = footer();
+    assert.equal(visibleWidth(line), 80);
+    assert.ok(line.includes(label), `${label} in ${line}`);
+    component.handleInput(`\x1b[<0;${line.indexOf(label) + 1};24M`);
+  };
+  assert.match(footer(), /^‹ .*option 20 .*› .*21 of 40/);
+  for (let tries = 0; !footer().includes("option 39 "); tries += 1) {
+    assert.ok(tries < 40);
+    press("›");
+  }
+  assert.doesNotMatch(footer(), /›/);
+  while (!footer().includes("option 0 ")) press("‹");
+  press("option 0");
+  assert.deepEqual(sent, [{ op: "menu", item: 0 }]);
+});
+
+test("one long option still leaves room for the rest of the bar", () => {
+  const { component, sent, footer } = fullScreen({
+    menu: [{ id: 1, label: "long ".repeat(40), selected: true, enabled: true }],
+  });
+  const line = footer().replaceAll("\x1b[0m", "");
+  assert.match(line, /…  1 of 1 .*\[ Esc: Cancel \]/);
+  component.handleInput(`\x1b[<0;${line.indexOf("[ Esc") + 1};24M`);
+  assert.deepEqual(sent, [{ op: "menu", item: undefined }]);
+});
+
 test("the mouse reaches the page only on the picture", () => {
   const { component, sent } = fullScreen({});
   const mouse = (code: number, x: number, y: number, end = "M") =>
@@ -546,7 +602,7 @@ test("a long dialog message leaves room for the answer and the keys", () => {
   const { footer } = fullScreen({
     dialog: { kind: "prompt", message: "Where to? ".repeat(20), answer: "staging" },
   });
-  assert.match(footer(), /^Where to\?.*staging▏.*Esc to cancel/);
+  assert.match(footer(), /^Where to\?.*staging▏.*\[ Esc: Cancel \]/);
   assert.equal(visibleWidth(footer()), 80);
 });
 

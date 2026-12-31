@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, test } from "vite-plus/test";
 import type { TUI } from "@earendil-works/pi-tui";
 import { Card } from "../src/card.ts";
+import { placeholderRows } from "../src/kitty.ts";
 import { Screen } from "../src/screen.ts";
 import { wantedFrom } from "../src/specs.ts";
 import { attachLooks, type Host, show, update } from "../src/tools.ts";
@@ -628,6 +629,75 @@ test("a start after a stop is not cancelled by it", async () => {
   await assert.rejects(first, /stopped/);
   await Promise.all([stopped, second]);
   assert.equal(views.renderer.running, true);
+});
+
+test("a view scrolled away slows down and holds its frames until it is back", async () => {
+  const { views, host, tui, requests } = setup();
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  const view = views.get(details.view!)!;
+  let lines: string[] = [];
+  Object.assign(tui, { getScreenLines: () => lines });
+  const sent = (wanted: string) => requests().filter(({ op }) => op === wanted);
+  const activities = () => sent("activity").map(({ activity }) => activity);
+  await until(() => sent("ack").length === 1);
+  views.track();
+  assert.equal(view.activity, "visible");
+  views.track(Date.now() + 1500);
+  await until(() => activities().at(-1) === "background");
+  // A new size makes the stand-in renderer send a frame.
+  views.fitInline(view, 80);
+  await until(() => sent("ack").length === 2);
+  assert.equal(sent("ack")[1].credit, false);
+  const credits = sent("credit").length;
+  // One row is enough.
+  lines = ["text", placeholderRows(view.images.inline, { cols: 9, rows: 3 })[2]!];
+  views.track();
+  await until(() => sent("credit").length === credits + 1);
+  assert.equal(activities().at(-1), "visible");
+});
+
+test("a chart on the screen stays live however long it's watched, and freezes once it isn't", async () => {
+  for (const mode of ["fullscreen", "regular"]) {
+    const { views, host, tui } = setup();
+    tui.mode = mode;
+    const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+    const view = views.get(details.view!)!;
+    const rows = placeholderRows(view.images.inline, { cols: 9, rows: 3 });
+    let previousLines = [...rows, "text"];
+    Object.assign(
+      tui,
+      mode === "regular"
+        ? { captureRenderState: () => ({ previousLines, previousViewportTop: 2 }) }
+        : { getScreenLines: () => previousLines },
+    );
+    const later = Date.now() + 60 * 60_000;
+    views.track(later);
+    views.sweep(later);
+    assert.equal(view.open, true, mode);
+    previousLines = [...(mode === "regular" ? rows.slice(0, 2) : []), "text", "text"];
+    views.track(later + 5000);
+    // In regular mode the user may have scrolled back to it, so it isn't slowed down.
+    assert.equal(view.activity, mode === "regular" ? "visible" : "background");
+    views.sweep(later + 9 * 60_000);
+    assert.equal(view.open, true, mode);
+    views.sweep(later + 11 * 60_000);
+    assert.equal(view.open, false, mode);
+  }
+});
+
+test("views out of sight freeze before one that is being watched", async () => {
+  const { views, host, tui } = setup({ liveViews: 2 });
+  let lines: string[] = [];
+  Object.assign(tui, { getScreenLines: () => lines });
+  const add = async () =>
+    views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
+  const watched = await add();
+  lines = placeholderRows(watched.images.inline, { cols: 9, rows: 3 });
+  watched.usedAt -= 1000;
+  const other = await add();
+  views.track();
+  await add();
+  assert.deepEqual([watched.open, other.open], [true, false]);
 });
 
 test("views left alone freeze, but pages and feeds stay live", async () => {

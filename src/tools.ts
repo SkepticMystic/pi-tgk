@@ -211,6 +211,17 @@ export async function update(
   });
 }
 
+/** Whether the user has to agree before this is shown. */
+export function needsApproval(
+  { confirm, approved }: Pick<Host, "confirm" | "approved">,
+  { spec: { url } }: Wanted,
+): boolean {
+  return (
+    !approved &&
+    (confirm === "always" || (confirm === "remote" && url !== undefined && isRemote(url)))
+  );
+}
+
 async function approve(
   host: Host,
   wanted: Wanted,
@@ -218,9 +229,7 @@ async function approve(
   ctx: ExtensionContext,
 ): Promise<void> {
   const { url } = wanted.spec;
-  const ask =
-    host.confirm === "always" || (host.confirm === "remote" && url !== undefined && isRemote(url));
-  if (!ask || host.approved) {
+  if (!needsApproval(host, wanted)) {
     return;
   }
   if (!ctx.hasUI) {

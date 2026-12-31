@@ -17,6 +17,7 @@ import { configPath, loadConfig } from "./config.ts";
 import { FullScreen } from "./fullscreen.ts";
 import { type Found, findTg } from "./install.ts";
 import { transmit } from "./kitty.ts";
+import { Replies } from "./replies.ts";
 import { detectGraphics, Screen } from "./screen.ts";
 import {
   KIND_NAMES,
@@ -42,6 +43,7 @@ import {
 import { type View, Views } from "./views.ts";
 
 const ENTRY = "tgk-view";
+const REPLY_GUIDELINE = `To put a chart in the middle of an explanation, write its ECharts option as JSON in an \`\`\`echarts code block, which the user sees drawn in place. Use ${SHOW} instead to get errors back or to change the chart later, and a \`\`\`json block when the user wants to read the option itself.`;
 // Pictures to send again when pi leaves its fullscreen mode and prints the transcript.
 const REPLAYED = 8;
 
@@ -133,6 +135,17 @@ export default function tgk(pi: ExtensionAPI): void {
       screen.redraw();
     }
   };
+
+  const replies = new Replies({
+    host,
+    screen,
+    shortcut: config.shortcut,
+    cwd: () => context?.cwd ?? process.cwd(),
+    theme: () => context?.ui.theme,
+  });
+  pi.registerMarkdownTransformer((markdown, reply) => replies.transform(markdown, reply), {
+    messageTypes: ["assistant"],
+  });
 
   const cardFor = (view: View, theme: Theme, last: unknown): Card => {
     const options = { view, views, screen, theme, shortcut: config.shortcut, onOpen: open };
@@ -230,6 +243,15 @@ export default function tgk(pi: ExtensionAPI): void {
         ? new Text(theme.fg(failed ? "error" : "muted", text), 1, 0)
         : new Container();
     },
+  });
+
+  pi.on("before_agent_start", ({ systemPromptOptions }) => {
+    // Where these blocks aren't drawn, the user would be left with the source of the chart.
+    const draws = screen.canDraw && (host.confirm !== "always" || host.approved);
+    const rules = systemPromptOptions.toolGuidelines?.[SHOW];
+    if (draws && rules !== undefined && !rules.includes(REPLY_GUIDELINE)) {
+      systemPromptOptions.toolGuidelines![SHOW] = [...rules, REPLY_GUIDELINE];
+    }
   });
 
   pi.on("context", async ({ messages }, ctx) => {
@@ -413,11 +435,22 @@ export default function tgk(pi: ExtensionAPI): void {
     // An empty widget is the supported way to reach the terminal that pi draws on.
     ctx.ui.setWidget("tgk", (tui) => {
       screen.attach(tui);
-      return { render: () => [], invalidate: matchTheme };
+      return {
+        render: () => {
+          replies.ensureDrawn();
+          return [];
+        },
+        invalidate: matchTheme,
+      };
     });
     // Later theme changes arrive through the widget's invalidate().
     matchTheme();
-    screen.redraw();
+    // A resumed session's replies may have been drawn before it was known that pictures can be.
+    if (replies.missed && screen.canDraw) {
+      screen.refresh();
+    } else {
+      screen.redraw();
+    }
   });
 
   pi.on("session_shutdown", async ({ reason }) => {

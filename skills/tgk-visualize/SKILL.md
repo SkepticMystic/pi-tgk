@@ -36,6 +36,14 @@ Keep one idea per view, and add a sentence on what to notice instead of repeatin
 - **`feed`** follows a newline-delimited JSON file, like `tail -f`. Each line is merged into the option, or adds points with `{"appendData": {"seriesIndex": 0, "data": [[x, y]]}}`. Start the process that writes the file in the background first. Lines are plain JSON, so put any callbacks in the original chart.
 - **`tgk_update`** changes a chart you already showed, with `option` or `append`. Use it instead of showing a near-copy.
 
+### Charts inside a reply
+
+An ` ```echarts ` code block holding an option is drawn in place, between your paragraphs. A ` ```tgk ` block takes the same JSON as `tgk_show`, for an SVG or image.
+
+- Use them only if an earlier `tgk_show` said "Shown inline", or your instructions mention them. Elsewhere the user sees the source.
+- Start the block at the left margin, not inside a list or quote.
+- You get no errors, picture or view id back. For anything complex, live or worth checking, call `tgk_show`.
+
 ## Web pages
 
 - Show a dev server once. Hot reload keeps the view current while you edit.

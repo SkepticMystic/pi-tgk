@@ -36,9 +36,13 @@ Or show something yourself:
 | `/tgk status`               | Checks the terminal and the renderer, downloading it if needed                                         |
 | `/tgk stop`                 | Freezes every view and stops the renderer                                                              |
 
+Views slow down while they're scrolled off the screen, and catch up when you return. In regular mode they keep their speed, because pi can't tell when you scroll back.
+
 **To open a view full screen**, click it, or press `Ctrl+Alt+G` for the latest one. Clicking works in pi's fullscreen mode; in regular mode, use the shortcut or `/tgk open`. `Esc` returns.
 
 In pi's regular mode, Ghostty and kitty report the mouse to the pixel, which helps on dense charts. Elsewhere it's to the nearest cell.
+
+A page's dialogs and dropdown menus open in the bottom line. Click an answer there, or use the keys it names.
 
 On pages, `Ctrl+C` copies the selected text (on macOS it returns, like `Esc`), `Ctrl+R` reloads, `Alt+←` and `Alt+→` go through history, and `Ctrl+-`, `Ctrl++` and `Ctrl+0` zoom. Ghostty and some other terminals keep those zoom keys for their own font size; use the `−` and `+` buttons in the toolbar there. `↗ browser` opens the page in your own browser, or copies its address over SSH.
 
@@ -48,6 +52,8 @@ On pages, `Ctrl+C` copies the selected text (on macOS it returns, like `Esc`), `
 | ------------ | ----------------------------------------------------------------- |
 | `tgk_show`   | Show a `chart`, `url`, `html`, `svg` or `image`                   |
 | `tgk_update` | Merge a chart option, append points, or navigate or reload a page |
+
+The model can also write a chart straight into a reply, as an `echarts` code block holding the option. A `tgk` block takes the same JSON as `tgk_show`. These are drawn where live views work and nothing needs your approval; otherwise you see the block as written. Open them with the shortcut or `/tgk open`: pi doesn't pass on clicks inside a reply. You see any errors in them, but the model doesn't.
 
 Errors from the chart or page come back in the result. With `look: true` the model also gets a PNG, so it can check its own work. A bundled skill, `tgk-visualize`, has charting advice that loads only when it's needed.
 
@@ -76,7 +82,7 @@ Optional, in `~/.pi/agent/tgk.json`. Run `/reload` after editing.
 | `graphics`    | `"auto"`       | `"on"` to try an unrecognized terminal, `"off"` for still pictures                                      |
 | `transport`   | `"auto"`       | `"shm"` (shared memory, local only) or `"png"`                                                          |
 | `liveViews`   | `6`            | How many views run at once. Older ones keep their last picture                                          |
-| `idleMinutes` | `10`           | When an untouched view freezes. Web pages and live feeds don't                                          |
+| `idleMinutes` | `10`           | When a view freezes after leaving the screen. Web pages and live feeds don't                            |
 | `motion`      | `true`         | `false` stops charts from animating                                                                     |
 | `background`  | `""`           | Terminal background as `#rrggbb`, if detection is wrong                                                 |
 | `confirm`     | `"remote"`     | Ask before the model shows a URL on another machine. `"always"` asks for every view, `"never"` for none |

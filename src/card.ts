@@ -65,7 +65,7 @@ export class Card implements Component {
     this.#key = key;
     const margin = width > 2 * CARD_MARGIN ? " ".repeat(CARD_MARGIN) : "";
     const room = Math.max(1, width - 2 * CARD_MARGIN);
-    const lines = [margin + this.#heading(title, room)];
+    const lines = [margin + heading(this.options, title, room)];
     if (view.failure !== undefined) {
       lines.push(
         ...wrapTextWithAnsi(this.options.theme.fg("error", printable(view.failure)), room).map(
@@ -81,23 +81,6 @@ export class Card implements Component {
     }
     this.#lines = lines;
     return lines;
-  }
-
-  #heading(title: string, room: number): string {
-    const { view, theme } = this.options;
-    const mark = view.status === "failed" ? theme.fg("error", "✗") : theme.fg("accent", "◆");
-    const errors = errorsIn(this.options);
-    const left = `${mark} ${theme.bold(KIND_NAMES[view.kind])}${title === "" ? "" : theme.fg("muted", ` · ${title}`)}`;
-    // On a narrow card, errors matter more than how to open it.
-    for (const action of [hint(this.options), ""]) {
-      const rest = errors !== "" && action !== "" ? ` · ${action}` : action;
-      const space = room - visibleWidth(errors + rest) - 2;
-      if (errors + rest !== "" && space >= 16) {
-        const right = theme.fg("error", errors) + theme.fg("dim", rest);
-        return `${truncateToWidth(left, space, "…", true)}  ${right}`;
-      }
-    }
-    return truncateToWidth(left, room, "…");
   }
 
   /** Where live views can't be drawn, pi's own image support shows the last picture saved to disk. */
@@ -134,6 +117,31 @@ export class Card implements Component {
   }
 }
 
+type HeadingOptions = Pick<CardOptions, "view" | "screen" | "theme" | "shortcut">;
+
+/** The title line. `inReply` is for one inside a reply, where pi doesn't pass on clicks. */
+export function heading(
+  options: HeadingOptions,
+  title: string,
+  room: number,
+  inReply = false,
+): string {
+  const { view, theme } = options;
+  const mark = view.status === "failed" ? theme.fg("error", "✗") : theme.fg("accent", "◆");
+  const errors = errorsIn(options, inReply);
+  const left = `${mark} ${theme.bold(KIND_NAMES[view.kind])}${title === "" ? "" : theme.fg("muted", ` · ${title}`)}`;
+  // On a narrow card, errors matter more than how to open it.
+  for (const action of [hint(options, !inReply), ""]) {
+    const rest = errors !== "" && action !== "" ? ` · ${action}` : action;
+    const space = room - visibleWidth(errors + rest) - 2;
+    if (errors + rest !== "" && space >= 16) {
+      const right = theme.fg("error", errors) + theme.fg("dim", rest);
+      return `${truncateToWidth(left, space, "…", true)}  ${right}`;
+    }
+  }
+  return truncateToWidth(left, room, "…");
+}
+
 /** The title to show for a view, or '' if it has none. */
 export function titleOf(view: View): string {
   // Once a view settles, its card keeps the title it has: in pi's regular mode, changing a line that has
@@ -149,16 +157,18 @@ export function titleOf(view: View): string {
     : printable(own);
 }
 
-function errorsIn({ view, screen }: CardOptions): string {
+function errorsIn({ view, screen }: Pick<CardOptions, "view" | "screen">, inReply = false): string {
   // In pi's regular mode the count waits for the view to settle, for the same reason that titles are fixed.
-  const count = screen.tui?.mode === "fullscreen" ? view.problems : view.settledProblems;
+  // Redrawing a reply means redrawing the whole transcript, so there it always waits.
+  const live = screen.tui?.mode === "fullscreen" && !inReply;
+  const count = live ? view.problems : view.settledProblems;
   if (count === 0 || view.status === "failed") {
     return "";
   }
   return count > MAX_COUNTED ? `${MAX_COUNTED}+ errors` : `${count} error${count === 1 ? "" : "s"}`;
 }
 
-function hint({ view, screen, shortcut }: CardOptions): string {
+function hint({ view, screen, shortcut }: Omit<HeadingOptions, "theme">, clickable = true): string {
   if (!screen.canDraw || view.status === "failed") {
     return "";
   }
@@ -170,7 +180,7 @@ function hint({ view, screen, shortcut }: CardOptions): string {
     return "";
   }
   const action = view.status === "asleep" ? "load" : "expand";
-  return screen.tui?.mode === "fullscreen"
+  return clickable && screen.tui?.mode === "fullscreen"
     ? `click to ${action}`
     : shortcut === ""
       ? `/tgk open to ${action}`

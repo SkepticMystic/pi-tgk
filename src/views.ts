@@ -6,6 +6,7 @@
 // picture when the full-screen view closes.
 
 import { randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Cells, newImageId, type Pixels } from "./kitty.ts";
@@ -19,6 +20,8 @@ export type Status = "asleep" | "loading" | "live" | "still" | "failed";
 export type Dialog = { kind: "alert" | "confirm" | "prompt"; message: string; answer: string };
 export type MenuItem = { id: number; label: string; selected: boolean; enabled: boolean };
 export type Outcome = { settled: boolean; failed?: string; errors: string[] };
+
+type Activity = "focused" | "visible" | "background";
 
 export type View = Wanted & {
   id: string;
@@ -59,9 +62,14 @@ export type View = Wanted & {
   /** `problems` when the view last settled. */
   settledProblems: number;
   usedAt: number;
+  /** When the inline picture was last on the screen, and whether it is now. Undefined if pi can't say. */
+  seenAt: number;
+  onScreen?: boolean;
+  /** What the renderer was last told about how closely the view is being watched. */
+  activity?: Activity;
   /** The terminal surface that has the inline picture. */
   drawnOn?: string;
-  /** Frames were held back while another view was full screen, so the terminal's picture may be out of date. */
+  /** Frames were held back while nobody could see the view, so the terminal's picture may be out of date. */
   behind?: boolean;
   /** Counts pictures saved to disk, so a still copy knows when to reload. */
   posters: number;
@@ -80,6 +88,9 @@ export type View = Wanted & {
 const RESIZE_MS = 250;
 const RETRY_MS = 100;
 const SWEEP_MS = 30_000;
+const TRACK_MS = 250;
+/** How long a view must be out of sight before it slows down, so that it can load and be scrolled past. */
+const HIDDEN_MS = 1000;
 const SETTLE_MS = 8000;
 const MAX_ERRORS = 12;
 /** Cards don't count further than this, so a page that fails on every frame doesn't keep redrawing them. */
@@ -108,9 +119,12 @@ export class Views {
   #full: View | undefined;
   #nextSnapshot = 1;
   #sweeper: NodeJS.Timeout | undefined;
+  #tracker: NodeJS.Timeout | undefined;
   #cell = { width: 16, height: 34 };
   /** Why the browser engine is unavailable, which leaves only images to show. Undefined when nothing is wrong. */
   engineProblem: string | undefined;
+  /** Called when something about a view may look different. */
+  onChange: (view: View) => void = () => {};
 
   constructor(options: ViewsOptions) {
     this.#options = options;
@@ -175,6 +189,7 @@ export class Views {
       problems: 0,
       settledProblems: 0,
       usedAt: Date.now(),
+      seenAt: Date.now(),
       posters: 0,
       busy: 0,
       updates: [],
@@ -223,7 +238,7 @@ export class Views {
    */
   async run(view: View, signal?: AbortSignal): Promise<void> {
     await unlessAborted(this.renderer.start(), signal);
-    view.usedAt = Date.now();
+    view.usedAt = view.seenAt = Date.now();
     if (view.open) {
       return;
     }
@@ -247,12 +262,14 @@ export class Views {
       view.generation = undefined;
     }
     view.tainted = false;
+    view.onScreen = undefined;
+    view.activity = this.#activity(view);
     this.renderer.send({
       op: "open",
       view: view.id,
       spec: view.spec,
       ...cells,
-      activity: this.#activity(view),
+      activity: view.activity,
     });
     // The renderer remembers updates when a view reopens, but a new process has never seen them.
     if (view.generation !== this.renderer.generation) {
@@ -263,6 +280,7 @@ export class Views {
     view.generation = this.renderer.generation;
     this.#limitLive();
     this.#sweeper ??= setInterval(() => this.sweep(), SWEEP_MS).unref();
+    this.#tracker ??= setInterval(() => this.track(), TRACK_MS).unref();
     this.#screen.redraw();
   }
 
@@ -379,7 +397,8 @@ export class Views {
       clearTimeout(view.resizing);
     }
     clearInterval(this.#sweeper);
-    this.#sweeper = undefined;
+    clearInterval(this.#tracker);
+    this.#sweeper = this.#tracker = undefined;
     this.#dropSnapshots();
     return this.renderer.stop();
   }
@@ -439,7 +458,7 @@ export class Views {
     view.shown = undefined;
     for (const other of this.#views.values()) {
       if (other !== view) {
-        this.#send(other, { op: "activity", activity: this.#activity(other) });
+        this.#tellActivity(other);
       }
     }
     if (view.open) {
@@ -481,26 +500,58 @@ export class Views {
     }
   }
 
-  /** Lets a view send frames again once nothing covers it. */
+  /** Lets a view send frames again once it can be seen. */
   #uncover(view: View): void {
-    this.#send(view, { op: "activity", activity: this.#activity(view) });
-    if (view.behind) {
+    this.#tellActivity(view);
+    if (view.behind && view.activity !== "background") {
       view.behind = false;
       this.#send(view, { op: "credit" });
       if (!view.open) {
-        // It stopped while covered, so its latest picture is only on disk.
+        // It stopped while out of sight, so its latest picture is only on disk.
         view.drawnOn = undefined;
+        this.#screen.redraw();
       }
     }
   }
 
-  /** Covered views run slowly instead of stopping, so that their timers and feeds stay up to date. */
-  #activity(view: View): "focused" | "visible" | "background" {
-    return view.place === "full" ? "focused" : this.#full === undefined ? "visible" : "background";
+  /** Views out of sight run slowly instead of stopping, so that their timers and feeds stay up to date. */
+  #activity(view: View): Activity {
+    if (view.place === "full") {
+      return "focused";
+    }
+    // In regular mode, a picture that has left the screen may still be in view: the terminal does the scrolling.
+    const scrolledAway = view.onScreen === false && this.#screen.surface === "fullscreen";
+    return this.#full !== undefined || scrolledAway ? "background" : "visible";
+  }
+
+  #tellActivity(view: View): void {
+    view.activity = this.#activity(view);
+    this.#send(view, { op: "activity", activity: view.activity });
+  }
+
+  /** Notices which views have been scrolled into or out of sight. pi has no event for it. */
+  track(now = Date.now()): void {
+    const views = [...this.#views.values()].filter((view) => view.open || view.behind);
+    // A full-screen view covers the transcript, which says nothing about where it's scrolled to.
+    const shown = views.length > 0 && this.#full === undefined && this.#screen.imagesShown;
+    if (!shown) {
+      return;
+    }
+    for (const view of views) {
+      if (shown.has(view.images.inline)) {
+        view.onScreen = true;
+        view.seenAt = now;
+      } else if (now - view.seenAt >= HIDDEN_MS) {
+        view.onScreen = false;
+      }
+      if (this.#activity(view) !== view.activity) {
+        this.#uncover(view);
+      }
+    }
   }
 
   #nudge(view: View): void {
-    this.#send(view, { op: "activity", activity: this.#activity(view) });
+    this.#tellActivity(view);
     this.#send(view, { op: "refresh" });
     this.#send(view, { op: "credit" });
   }
@@ -530,10 +581,28 @@ export class Views {
     if (png === undefined) {
       // Pruned, or never written: show the card without an empty box.
       view.cells.inline = undefined;
+      this.onChange(view);
       this.#screen.redraw();
     } else if (!view.open) {
       this.#screen.draw(view.images.inline, cells, { png });
     }
+  }
+
+  /** The size of a picture on disk that fits in `cols`, for a view whose size wasn't saved with the session. */
+  posterCells(id: string, cols: number): Cells | undefined {
+    let names: string[];
+    try {
+      names = readdirSync(this.#options.cacheDirectory);
+    } catch {
+      return undefined;
+    }
+    return names
+      .filter((name) => name.startsWith(`${id}-`))
+      .map((name) => /-(\d+)x(\d+)\.png$/.exec(name))
+      .filter((match) => match !== null)
+      .map((match) => ({ cols: Number(match[1]), rows: Number(match[2]) }))
+      .filter((cells) => cells.cols <= cols)
+      .sort((a, b) => b.cols - a.cols)[0];
   }
 
   /** The last picture the renderer saved to disk. */
@@ -653,6 +722,7 @@ export class Views {
       default:
         return;
     }
+    this.onChange(view);
     this.#screen.redraw();
   }
 
@@ -698,6 +768,7 @@ export class Views {
         view.failure = view.settled ? undefined : why;
         view.dialog = view.menu = undefined;
         view.hover = why;
+        this.onChange(view);
       }
       wake(view);
     }
@@ -723,13 +794,16 @@ export class Views {
   #limitLive(): void {
     // Images are decoded once and cost nothing to keep; everything else holds a browser process.
     const live = this.list().filter((view) => view.open && view.kind !== "image");
-    const oldestFirst = live.reverse().filter((view) => view.busy === 0 && view.place === "inline");
+    const oldestFirst = live
+      .reverse()
+      .filter((view) => view.busy === 0 && view.place === "inline")
+      .sort((a, b) => Number(a.onScreen === true) - Number(b.onScreen === true));
     for (const view of oldestFirst.slice(0, Math.max(0, live.length - this.#options.liveViews))) {
       this.freeze(view);
     }
   }
 
-  /** Freezes views nobody has touched for a while. */
+  /** Freezes views nobody has touched or seen for a while. */
   sweep(now = Date.now()): void {
     const oldest = now - this.#options.idleMinutes * 60_000;
     for (const view of this.#views.values()) {
@@ -740,7 +814,8 @@ export class Views {
         !watching &&
         view.busy === 0 &&
         view.place === "inline" &&
-        view.usedAt < oldest
+        view.onScreen !== true &&
+        Math.max(view.usedAt, view.seenAt) < oldest
       ) {
         this.freeze(view);
       }

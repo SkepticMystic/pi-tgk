@@ -30,7 +30,7 @@ const MOUSE_PIXELS = "\x1b[?1016h";
 const ASK_CELL_SIZE = "\x1b[16t";
 
 export type Key = { key: string; ctrl: boolean; shift: boolean; alt: boolean };
-type Button = { label: string; dim?: boolean; press: () => void };
+type Button = { label: string; dim?: boolean; accent?: boolean; press: () => void };
 /** A point on the screen or the picture. Measured in cells, but not always whole ones. */
 type Spot = Pick<TuiMouseEvent, "x" | "y" | "shift" | "alt" | "ctrl">;
 
@@ -47,7 +47,8 @@ export class FullScreen implements Component {
   readonly #pixels: boolean;
   /** The screen size when the cell size was last asked for. */
   #measured = "";
-  #hits: Array<{ from: number; to: number; press: () => void }> = [];
+  /** Everything outside the picture that can be clicked. */
+  #hits: Array<{ row: number; from: number; to: number; press: () => void }> = [];
   #choice = 0;
   /** The menu that `#choice` belongs to. */
   #menu: View["menu"];
@@ -114,7 +115,8 @@ export class FullScreen implements Component {
     this.#measure();
     this.#views.fitFull(view, stage);
     this.#layOut(view.cells.full, stage.rows, width);
-    return [this.#toolbar(width), ...this.#body, this.#footer(width)];
+    this.#hits = [];
+    return [this.#toolbar(width), ...this.#body, this.#footer(width, stage.rows + 1)];
   }
 
   /** Changing the font size also changes how many cells fit, so ask for the cell size again when that happens. */
@@ -149,7 +151,6 @@ export class FullScreen implements Component {
   #toolbar(width: number): string {
     const view = this.#view;
     const theme = this.#theme;
-    this.#hits = [];
     if (!isPage(view.kind)) {
       return pad(
         `${theme.fg("accent", "◆")} ${theme.bold(printable(view.title ?? KIND_NAMES[view.kind]))}`,
@@ -174,14 +175,16 @@ export class FullScreen implements Component {
         : []),
       { label: "✕ close", press: this.#close },
     ];
-    const size = (buttons: Button[]) =>
-      buttons.reduce((sum, { label }) => sum + visibleWidth(label) + 2, 0);
-    const start = this.#place(before, 0);
-    const room = Math.max(0, width - size(before) - size(after));
+    const start = this.#place(before, 0, 0);
+    const room = Math.max(0, width - sizeOf(before) - sizeOf(after));
     const shown = url === undefined || url.startsWith("about:") ? (view.title ?? "") : url;
     const address =
       room > 8 ? pad(theme.fg("muted", printable(shown)), room - 2) + "  " : " ".repeat(room);
-    return truncateToWidth(start + address + this.#place(after, size(before) + room), width, "");
+    return truncateToWidth(
+      start + address + this.#place(after, sizeOf(before) + room, 0),
+      width,
+      "",
+    );
   }
 
   #openOutside(url: string): void {
@@ -191,18 +194,18 @@ export class FullScreen implements Component {
     });
   }
 
-  #place(buttons: Button[], from: number): string {
+  #place(buttons: Button[], from: number, row: number): string {
     let line = "";
     let at = from;
-    for (const { label, dim, press } of buttons) {
-      this.#hits.push({ from: at, to: at + visibleWidth(label), press });
-      line += `${dim ? this.#theme.fg("dim", label) : label}  `;
+    for (const { label, dim, accent, press } of buttons) {
+      this.#hits.push({ row, from: at, to: at + visibleWidth(label), press });
+      line += `${dim ? this.#theme.fg("dim", label) : accent ? this.#theme.fg("accent", label) : label}  `;
       at += visibleWidth(label) + 2;
     }
     return line;
   }
 
-  #footer(width: number): string {
+  #footer(width: number, row: number): string {
     const theme = this.#theme;
     this.#trackMenu();
     const { dialog, menu, hover, failure, problem, natural, shown, kind, status } = this.#view;
@@ -211,22 +214,25 @@ export class FullScreen implements Component {
       const typed = [...printable(dialog.answer)]
         .slice(-Math.max(1, Math.floor(width / 4)))
         .join("");
-      const answer = dialog.kind === "prompt" ? ` ${theme.bold(`${typed}▏`)}` : "";
-      const keys = dialog.kind === "alert" ? "Enter to continue" : "Enter for OK · Esc to cancel";
-      const rest = `${answer}  ${theme.fg("dim", keys)}`;
+      const answer = `${dialog.kind === "prompt" ? ` ${theme.bold(`${typed}▏`)}` : ""}  `;
+      const accept = { accent: true, press: () => this.#answer(dialog, true) };
+      const buttons: Button[] =
+        dialog.kind === "alert"
+          ? [{ label: "[ Enter: Continue ]", ...accept }]
+          : [
+              { label: "[ Enter: OK ]", ...accept },
+              { label: "[ Esc: Cancel ]", press: () => this.#answer(dialog, false) },
+            ];
       const message = truncateToWidth(
         printable(dialog.message),
-        Math.max(0, width - visibleWidth(rest)),
+        Math.max(0, width - visibleWidth(answer) - sizeOf(buttons)),
         "…",
       );
-      return pad(`${theme.fg("warning", message)}${rest}`, width);
+      const at = visibleWidth(message + answer);
+      return pad(theme.fg("warning", message) + answer + this.#place(buttons, at, row), width);
     }
     if (menu !== undefined) {
-      const item = menu[this.#choice];
-      return pad(
-        `${theme.fg("accent", `‹ ${printable(item?.label ?? "")} ›`)}  ${theme.fg("dim", `${this.#choice + 1} of ${menu.length} · ↑↓ to choose · Enter to select · Esc to cancel`)}`,
-        width,
-      );
+      return pad(this.#menuBar(menu, width, row), width);
     }
     if (failure !== undefined) {
       return pad(theme.fg("error", `✗ ${printable(failure)}  Esc to return`), width);
@@ -259,6 +265,74 @@ export class FullScreen implements Component {
             ? "Hover, click, or drag the chart · Esc to return"
             : `Click, scroll, or type · Ctrl+R reloads · Alt+←/→ history · ${keepsZoomKeys ? "− + above to zoom" : "Ctrl+−/+ zoom"} · Esc to return`;
     return pad(theme.fg("dim", hint), width);
+  }
+
+  /** As many options as fit around the chosen one, with arrows to the rest. */
+  #menuBar(menu: MenuItem[], width: number, row: number): string {
+    const choice = this.#choice;
+    const count = `${Math.min(choice + 1, menu.length)} of ${menu.length} · ↑↓ Enter  `;
+    const cancel: Button[] = [
+      { label: "[ Esc: Cancel ]", press: () => this.#pick(menu, undefined) },
+    ];
+    const arrow = (label: string, to: number): Button => ({
+      label,
+      press: () => {
+        if (this.#view.menu === menu) {
+          this.#choice = to;
+        }
+      },
+    });
+    // Both arrows take three cells, whether or not they're there.
+    const room = Math.max(1, width - visibleWidth(count) - sizeOf(cancel) - 6);
+    const option = (index: number): Button[] => {
+      const item = menu[index];
+      return item === undefined
+        ? []
+        : [
+            {
+              label: truncateToWidth(printable(item.label), Math.max(1, room - 2), "…"),
+              accent: index === choice,
+              press: () => this.#pick(menu, item.id),
+            },
+          ];
+    };
+    let options = option(choice);
+    let [first, last] = [choice, choice];
+    for (;;) {
+      const after = [...options, ...option(last + 1)];
+      const before = [...option(first - 1), ...options];
+      if (after.length > options.length && sizeOf(after) <= room) {
+        options = after;
+        last += 1;
+      } else if (before.length > options.length && sizeOf(before) <= room) {
+        options = before;
+        first -= 1;
+      } else {
+        break;
+      }
+    }
+    const buttons = [
+      ...(first > 0 ? [arrow("‹", first - 1)] : []),
+      ...options,
+      ...(last < menu.length - 1 ? [arrow("›", last + 1)] : []),
+    ];
+    const line = this.#place(buttons, 0, row) + this.#theme.fg("dim", count);
+    return line + this.#place(cancel, visibleWidth(line), row);
+  }
+
+  // A click can arrive after the page has moved on to another dialog or menu, which it wasn't meant for.
+  #answer(dialog: Dialog, accept: boolean): void {
+    if (this.#view.dialog === dialog) {
+      this.#view.dialog = undefined;
+      this.#views.input(this.#view, { op: "dialog", accept, text: dialog.answer });
+    }
+  }
+
+  #pick(menu: MenuItem[], item: number | undefined): void {
+    if (this.#view.menu === menu) {
+      this.#view.menu = undefined;
+      this.#views.input(this.#view, { op: "menu", item });
+    }
   }
 
   /** A menu opens on its current value. */
@@ -347,12 +421,7 @@ export class FullScreen implements Component {
   #dialogKey(dialog: Dialog, pressed: Key | undefined, pasted: string | undefined): void {
     const key = pressed?.key;
     if (key === "return" || key === "escape") {
-      this.#view.dialog = undefined;
-      this.#views.input(this.#view, {
-        op: "dialog",
-        accept: key === "return",
-        text: dialog.answer,
-      });
+      this.#answer(dialog, key === "return");
     } else if (dialog.kind === "prompt") {
       if (key === "backspace") {
         dialog.answer = [...dialog.answer].slice(0, -1).join("");
@@ -369,9 +438,7 @@ export class FullScreen implements Component {
     const count = menu.length;
     const key = pressed?.key;
     if (key === "return" || key === "escape") {
-      const item = key === "return" ? menu[this.#choice]?.id : undefined;
-      this.#view.menu = undefined;
-      this.#views.input(this.#view, { op: "menu", item });
+      this.#pick(menu, key === "return" ? menu[this.#choice]?.id : undefined);
     } else if (count > 0 && (key === "down" || key === "right" || key === "tab")) {
       this.#choice = (this.#choice + 1) % count;
     } else if (count > 0 && (key === "up" || key === "left")) {
@@ -388,9 +455,15 @@ export class FullScreen implements Component {
     if (event.type === "click") {
       return { handled: true, render: false };
     }
-    if (event.type === "press" && event.y < 1) {
-      this.#hits.find(({ from, to }) => event.x >= from && event.x < to)?.press();
-      return { handled: true };
+    if (event.type === "press") {
+      const hit = this.#hits.find(
+        ({ row, from, to }) => Math.floor(event.y) === row && event.x >= from && event.x < to,
+      );
+      if (hit !== undefined || event.y < 1) {
+        hit?.press();
+        this.#screen.redraw();
+        return { handled: true };
+      }
     }
     if (event.type === "wheel") {
       this.#wheel(event, 0, event.wheelDelta ?? 0);
@@ -501,6 +574,11 @@ export function keyFrom(data: string): Key | undefined {
     return undefined;
   }
   return { key: key === "enter" ? "return" : key, ...held };
+}
+
+/** The room that buttons take, with the space after each. */
+function sizeOf(buttons: Button[]): number {
+  return buttons.reduce((sum, { label }) => sum + visibleWidth(label) + 2, 0);
 }
 
 function pad(text: string, width: number): string {

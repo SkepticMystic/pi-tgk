@@ -69,6 +69,20 @@ function apc(keys: string, payload: string, tmux: boolean): string {
   return tmux ? `${ESC}Ptmux;${command}${ESC}\\` : command;
 }
 
+/** The id of the image that a line of the screen shows a row of. */
+export function imageIn(line: string): number | undefined {
+  const at = line.indexOf(PLACEHOLDER);
+  if (at < 0) {
+    return undefined;
+  }
+  const color = [...line.slice(0, at).matchAll(/38;2;(\d+);(\d+);(\d+)/g)].at(-1);
+  if (color === undefined) {
+    return undefined;
+  }
+  const [red, green, blue] = color.slice(1).map(Number) as [number, number, number];
+  return (red << 16) | (green << 8) | blue;
+}
+
 /** The text rows that display image `id`, clipped to `maxCols`. */
 export function placeholderRows(id: number, cells: Cells, maxCols = cells.cols): string[] {
   const cols = Math.min(cells.cols, maxCols, MAX_CELLS);
