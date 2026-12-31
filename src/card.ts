@@ -44,7 +44,7 @@ export class Card implements Component {
     }
     const picture = screen.canDraw ? view.cells.inline : undefined
     const fallback = screen.canDraw ? undefined : this.#still()
-    const title = view.caption ?? titleOf(view)
+    const title = titleOf(view)
     if (view.settled) {
       view.caption = title
     }
@@ -117,9 +117,13 @@ export class Card implements Component {
   }
 }
 
-// Once a view settles, its card keeps the title it has (`caption`): in pi's regular mode, changing a line
-// that has scrolled away repaints the whole transcript and clears the scrollback.
-function titleOf(view: View): string {
+/** The title to show for a view, or '' if it has none. */
+export function titleOf(view: View): string {
+  // Once a view settles, its card keeps the title it has: in pi's regular mode, changing a line that has
+  // scrolled away repaints the whole transcript and clears the scrollback.
+  if (view.caption !== undefined) {
+    return view.caption
+  }
   const own = view.kind === 'page' ? (view.page.title ?? view.title) : (view.title ?? view.page.title)
   // Untitled chart and HTML documents report the renderer's internal names.
   return own === undefined || own === 'tg chart' || own.startsWith('about:') ? printable(view.title ?? '') : printable(own)

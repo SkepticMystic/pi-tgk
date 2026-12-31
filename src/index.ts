@@ -11,7 +11,7 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { Container, type KeyId, Text } from '@earendil-works/pi-tui'
 import { Value } from 'typebox/value'
-import { Card } from './card.ts'
+import { Card, titleOf } from './card.ts'
 import { configPath, loadConfig } from './config.ts'
 import { FullScreen } from './fullscreen.ts'
 import { type Found, findTg } from './install.ts'
@@ -273,9 +273,10 @@ export default function tgk(pi: ExtensionAPI): void {
       await open(all[0]!)
       return
     }
-    const labels = all.map(
-      view => `${KIND_NAMES[view.kind]} · ${printable(view.title ?? view.page.title ?? 'untitled')} (${view.id})`,
-    )
+    const labels = all.map(view => {
+      const title = titleOf(view)
+      return `${KIND_NAMES[view.kind]}${title === '' ? '' : ` · ${title}`} (${view.id})`
+    })
     const choice = await ctx.ui.select('Open full screen', labels)
     const view = choice === undefined ? undefined : all[labels.indexOf(choice)]
     if (view !== undefined) {

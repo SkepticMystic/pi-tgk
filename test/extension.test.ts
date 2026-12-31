@@ -303,6 +303,23 @@ test('/tgk shows files, and reports trouble without escape sequences', async () 
   assert.deepEqual(pi.shortcuts, [])
 })
 
+test('/tgk open names views as their cards do', async () => {
+  const pi = await load()
+  const chart = (await pi.show({ chart: 'option = {}' })).details.view
+  const page = (await pi.show({ url: 'localhost/ticking' })).details.view
+  let offered: string[] = []
+  pi.ctx.ui.select = async (_title, options) => {
+    offered = options
+    return undefined as never
+  }
+  await until(() => {
+    void pi.commands.get('tgk').handler('open', pi.ctx)
+    return offered[0]?.includes('Inbox') === true
+  })
+  assert.match(offered[0]!, new RegExp(`^Page · .*Inbox \\(${page}\\)$`))
+  assert.equal(offered[1], `Chart (${chart})`)
+})
+
 test('unsupported terminals say so and never receive graphics', async () => {
   const pi = await load({ term: 'WezTerm' })
   const args = { chart: {} }
