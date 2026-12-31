@@ -212,11 +212,12 @@ test("pages open in the browser, or are copied where there is none", async () =>
     delete process.env.SSH_CONNECTION;
     delete process.env.SSH_TTY;
     const opened = join(directory, "opened");
-    for (const name of ["open", "xdg-open"]) {
-      writeFileSync(join(directory, name), `#!/bin/sh\nprintf %s "$1" > '${opened}'\n`, {
-        mode: 0o755,
-      });
-    }
+    const opener = (script: string) => {
+      for (const name of ["open", "xdg-open"]) {
+        writeFileSync(join(directory, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      }
+    };
+    opener(`printf %s "$1" > '${opened}'`);
     process.env.PATH = directory;
     assert.match(await go("https://a.com/?q=$(id)&b"), /Opened/);
     for (let tries = 0; !existsSync(opened) || readFileSync(opened, "utf8") === ""; tries += 1) {
@@ -233,11 +234,6 @@ test("pages open in the browser, or are copied where there is none", async () =>
     assert.deepEqual(copied, ["https://b.com/", "https://c.com/"]);
     assert.throws(() => go("file:///etc/passwd"), /Not a web address/);
     delete process.env.SSH_CONNECTION;
-    const opener = (script: string) => {
-      for (const name of ["open", "xdg-open"]) {
-        writeFileSync(join(directory, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-      }
-    };
     // xdg-open starts, then finds no browser.
     opener("exit 3");
     assert.match(await go("https://d.com"), /Copied/);
@@ -506,6 +502,8 @@ test("dialogs can be answered with the mouse", () => {
     const x = visibleWidth(line.slice(0, line.indexOf(label)));
     const press = (at: number) => component.handleInput(`\x1b[<0;${at + 1};24M`);
     press(x - 1);
+    // A middle click pastes in many terminals, so it must not agree to anything.
+    for (const button of [1, 2]) component.handleInput(`\x1b[<${button};${x + 1};24M`);
     assert.deepEqual(sent, [], kind);
     press(x + visibleWidth(label) - 1);
     press(x);
@@ -537,6 +535,31 @@ test("a long menu shows what fits, and every option can be reached with the mous
   while (!footer().includes("option 0 ")) press("‹");
   press("option 0");
   assert.deepEqual(sent, [{ op: "menu", item: 0 }]);
+});
+
+test("a narrow window keeps the chosen option readable, and the way out", () => {
+  const options = ["production", "staging", "testing"].map((label, id) => ({
+    id,
+    label,
+    selected: id === 0,
+    enabled: true,
+  }));
+  const { component } = fullScreen({ menu: options });
+  assert.match(component.render(40).at(-1)!, /^production  ›  \[ Esc: Cancel \]/);
+  assert.match(component.render(20).at(-1)!, /^production  ›/);
+  const page = fullScreen({ kind: "page", page: { url: "https://a.com" } });
+  assert.match(page.component.render(80)[0]!, /↗ browser {2}✕ close/);
+  assert.match(page.component.render(50)[0]!, /\+ {2}✕ close/);
+});
+
+test("the browser button's result makes way for what happens next", async () => {
+  const { view, component, footer } = fullScreen({ kind: "page", page: { url: "https://a.com" } });
+  const button = component.render(80)[0]!.indexOf("↗");
+  component.handleInput(`\x1b[<0;${button + 1};1M`);
+  await vi.waitUntil(() => footer().startsWith("opened https://a.com"));
+  assert.equal(view.hover, undefined);
+  component.handleInput("a");
+  assert.doesNotMatch(footer(), /opened/);
 });
 
 test("one long option still leaves room for the rest of the bar", () => {
@@ -607,7 +630,10 @@ test("a long dialog message leaves room for the answer and the keys", () => {
 });
 
 test("an error shows below the view, without hiding the way back or a tooltip", () => {
-  const { view, footer } = fullScreen({ problem: `boom\x1b[2J ${"x".repeat(200)}` });
+  const { view, footer } = fullScreen({
+    problems: 1,
+    errors: [`boom\x1b[2J ${"x".repeat(200)}`],
+  });
   assert.match(footer(), /^✗ boom \[2J x+.*Esc to return/);
   assert.equal(visibleWidth(footer()), 80);
   view.hover = "https://a.com";

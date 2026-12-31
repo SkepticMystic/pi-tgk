@@ -139,8 +139,7 @@ export async function show(
     try {
       await views.run(view, signal);
     } catch (error) {
-      view.status = "failed";
-      view.failure = (error as Error).message;
+      views.fail(view, error as Error);
       throw error;
     } finally {
       host.progress.delete(report);
@@ -212,10 +211,7 @@ export async function update(
 }
 
 /** Whether the user has to agree before this is shown. */
-export function needsApproval(
-  { confirm, approved }: Pick<Host, "confirm" | "approved">,
-  { spec: { url } }: Wanted,
-): boolean {
+export function needsApproval({ confirm, approved }: Host, url?: string): boolean {
   return (
     !approved &&
     (confirm === "always" || (confirm === "remote" && url !== undefined && isRemote(url)))
@@ -229,7 +225,7 @@ async function approve(
   ctx: ExtensionContext,
 ): Promise<void> {
   const { url } = wanted.spec;
-  if (!needsApproval(host, wanted)) {
+  if (!needsApproval(host, url)) {
     return;
   }
   if (!ctx.hasUI) {

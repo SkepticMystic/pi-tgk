@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { placeholderRows } from "./kitty.ts";
 import type { Screen } from "./screen.ts";
-import { KIND_NAMES, keepsOwnSize, printable } from "./specs.ts";
+import { KIND_NAMES, printable } from "./specs.ts";
 import { CARD_MARGIN, MAX_COUNTED, type View, type Views } from "./views.ts";
 
 export type CardOptions = {
@@ -38,8 +38,10 @@ export class Card implements Component {
 
   render(width: number): readonly string[] {
     const { view, views, screen } = this.options;
+    const margin = width > 2 * CARD_MARGIN ? " ".repeat(CARD_MARGIN) : "";
+    const room = Math.max(1, width - 2 * CARD_MARGIN);
     if (screen.canDraw) {
-      views.fitInline(view, width);
+      views.fitInline(view, room);
       views.ensureDrawn(view);
     }
     const picture = screen.canDraw ? view.cells.inline : undefined;
@@ -48,24 +50,13 @@ export class Card implements Component {
     if (view.settled) {
       view.caption = title;
     }
-    const key = JSON.stringify([
-      width,
-      title,
-      view.status,
-      view.failure,
-      view.settled,
-      picture,
-      hint(this.options),
-      errorsIn(this.options),
-      fallback !== undefined,
-    ]);
+    const line = margin + heading(this.options, title, room);
+    const key = JSON.stringify([width, line, view.failure, picture, fallback !== undefined]);
     if (key === this.#key && fallback === undefined) {
       return this.#lines;
     }
     this.#key = key;
-    const margin = width > 2 * CARD_MARGIN ? " ".repeat(CARD_MARGIN) : "";
-    const room = Math.max(1, width - 2 * CARD_MARGIN);
-    const lines = [margin + heading(this.options, title, room)];
+    const lines = [line];
     if (view.failure !== undefined) {
       lines.push(
         ...wrapTextWithAnsi(this.options.theme.fg("error", printable(view.failure)), room).map(
@@ -119,7 +110,10 @@ export class Card implements Component {
 
 type HeadingOptions = Pick<CardOptions, "view" | "screen" | "theme" | "shortcut">;
 
-/** The title line. `inReply` is for one inside a reply, where pi doesn't pass on clicks. */
+/**
+ * The title line. `inReply` is for one inside a reply, where pi doesn't pass on clicks, and where a change means
+ * drawing the whole transcript again. So it doesn't say that a view is loading, or count errors as they come.
+ */
 export function heading(
   options: HeadingOptions,
   title: string,
@@ -131,7 +125,7 @@ export function heading(
   const errors = errorsIn(options, inReply);
   const left = `${mark} ${theme.bold(KIND_NAMES[view.kind])}${title === "" ? "" : theme.fg("muted", ` · ${title}`)}`;
   // On a narrow card, errors matter more than how to open it.
-  for (const action of [hint(options, !inReply), ""]) {
+  for (const action of [hint(options, inReply), ""]) {
     const rest = errors !== "" && action !== "" ? ` · ${action}` : action;
     const space = room - visibleWidth(errors + rest) - 2;
     if (errors + rest !== "" && space >= 16) {
@@ -157,9 +151,8 @@ export function titleOf(view: View): string {
     : printable(own);
 }
 
-function errorsIn({ view, screen }: Pick<CardOptions, "view" | "screen">, inReply = false): string {
+function errorsIn({ view, screen }: HeadingOptions, inReply: boolean): string {
   // In pi's regular mode the count waits for the view to settle, for the same reason that titles are fixed.
-  // Redrawing a reply means redrawing the whole transcript, so there it always waits.
   const live = screen.tui?.mode === "fullscreen" && !inReply;
   const count = live ? view.problems : view.settledProblems;
   if (count === 0 || view.status === "failed") {
@@ -168,19 +161,19 @@ function errorsIn({ view, screen }: Pick<CardOptions, "view" | "screen">, inRepl
   return count > MAX_COUNTED ? `${MAX_COUNTED}+ errors` : `${count} error${count === 1 ? "" : "s"}`;
 }
 
-function hint({ view, screen, shortcut }: Omit<HeadingOptions, "theme">, clickable = true): string {
+function hint({ view, screen, shortcut }: HeadingOptions, inReply: boolean): string {
   if (!screen.canDraw || view.status === "failed") {
     return "";
   }
-  if (view.status === "loading" && !view.settled) {
+  if (view.status === "loading" && !view.settled && !inReply) {
     return "loading…";
   }
-  if (keepsOwnSize(view.kind) && view.status !== "asleep" && view.shrunk === false) {
+  if (view.shrunk === false) {
     // It already has its full size.
     return "";
   }
   const action = view.status === "asleep" ? "load" : "expand";
-  return clickable && screen.tui?.mode === "fullscreen"
+  return !inReply && screen.tui?.mode === "fullscreen"
     ? `click to ${action}`
     : shortcut === ""
       ? `/tgk open to ${action}`

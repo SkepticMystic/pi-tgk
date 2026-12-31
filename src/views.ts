@@ -56,8 +56,7 @@ export type View = Wanted & {
   menu?: MenuItem[];
   errors: string[];
   errorCount: number;
-  /** The latest error from what the view shows now, and how many there were. */
-  problem?: string;
+  /** How many errors came from what the view shows now. */
   problems: number;
   /** `problems` when the view last settled. */
   settledProblems: number;
@@ -246,7 +245,8 @@ export class Views {
     view.status = "loading";
     view.failure = undefined;
     view.hover = view.dialog = view.menu = undefined;
-    forgetProblems(view);
+    view.problems = 0;
+    view.behind = false;
     view.settled = false;
     view.errors = [];
     view.errorCount = 0;
@@ -315,7 +315,7 @@ export class Views {
   /** Changes a chart, and remembers the change in case the renderer restarts. */
   updateChart(view: View, update: Record<string, unknown>): void {
     view.updates.push(update);
-    forgetProblems(view);
+    view.problems = 0;
     this.input(view, { op: "update", update });
   }
 
@@ -334,7 +334,20 @@ export class Views {
       view.open = false;
       view.status = "still";
       wake(view);
+      this.#changed(view);
     }
+  }
+
+  fail(view: View, error: Error): void {
+    view.status = "failed";
+    view.failure = error.message;
+    this.#changed(view);
+  }
+
+  /** Cards draw themselves again when pi does; anything else that shows the view has to be told. */
+  #changed(view: View): void {
+    this.onChange(view);
+    this.#screen.redraw();
   }
 
   /** Waits for the view to finish drawing, fail, time out, or be cancelled. */
@@ -391,7 +404,7 @@ export class Views {
   }
 
   /** Stops the renderer. Views keep their pictures and can run again later. */
-  stop(): Promise<void> {
+  async stop(): Promise<void> {
     for (const view of this.#views.values()) {
       this.freeze(view);
       clearTimeout(view.resizing);
@@ -400,12 +413,20 @@ export class Views {
     clearInterval(this.#tracker);
     this.#sweeper = this.#tracker = undefined;
     this.#dropSnapshots();
-    return this.renderer.stop();
+    await this.renderer.stop();
+    // Nothing tracks views any more, and by now the latest pictures of those out of sight are on disk.
+    for (const view of this.#views.values()) {
+      if (view.behind && !view.open) {
+        view.behind = false;
+        view.drawnOn = undefined;
+      }
+    }
+    this.#screen.redraw();
   }
 
   // ── Sizes and places ───────────────────────────────────────────────────────────────────────
 
-  /** Called while the transcript draws a card, with the width it has. */
+  /** Called while the transcript draws a view, with the width its picture can have. */
   fitInline(view: View, width: number): void {
     if (view.inlineWidth === width) {
       return;
@@ -429,8 +450,16 @@ export class Views {
   }
 
   #wantInline(view: View): Cells {
-    const width = view.inlineWidth ?? this.#screen.cols;
-    return inlineCells(view, Math.max(8, width - 2 * CARD_MARGIN), this.#screen.rows, this.#cell);
+    const width = view.inlineWidth ?? this.#screen.cols - 2 * CARD_MARGIN;
+    return inlineCells(view, Math.max(8, width), this.#screen.rows, this.#cell);
+  }
+
+  /** Makes room for a view that is about to run, so that what's around it needn't move when it appears. */
+  expect(view: View): void {
+    view.status = "loading";
+    if (!keepsOwnSize(view.kind)) {
+      view.cells.inline = this.#wantInline(view);
+    }
   }
 
   fitFull(view: View, cells: Cells): void {
@@ -456,11 +485,7 @@ export class Views {
     // the renderer replies.
     view.cells.full = view.open && keepsOwnSize(view.kind) ? undefined : cells;
     view.shown = undefined;
-    for (const other of this.#views.values()) {
-      if (other !== view) {
-        this.#tellActivity(other);
-      }
-    }
+    this.#updateOthers(view);
     if (view.open) {
       this.#resize(view, cells);
       this.#nudge(view);
@@ -469,9 +494,7 @@ export class Views {
     try {
       await this.run(view);
     } catch (error) {
-      view.status = "failed";
-      view.failure = (error as Error).message;
-      this.#screen.redraw();
+      this.fail(view, error as Error);
     }
   }
 
@@ -493,6 +516,11 @@ export class Views {
       this.#resize(view, this.#wantInline(view));
       this.#nudge(view);
     }
+    this.#updateOthers(view);
+  }
+
+  /** Tells the other views that one has started or stopped covering them. */
+  #updateOthers(view: View): void {
     for (const other of this.#views.values()) {
       if (other !== view) {
         this.#uncover(other);
@@ -500,7 +528,7 @@ export class Views {
     }
   }
 
-  /** Lets a view send frames again once it can be seen. */
+  /** Tells a view how closely it's being watched, and lets it send frames again once it can be seen. */
   #uncover(view: View): void {
     this.#tellActivity(view);
     if (view.behind && view.activity !== "background") {
@@ -565,7 +593,8 @@ export class Views {
   ensureDrawn(view: View): void {
     const { surface } = this.#screen;
     const cells = view.cells.inline;
-    if (surface === "" || view.drawnOn === surface || cells === undefined) {
+    const starting = view.status === "loading" && !view.open;
+    if (surface === "" || view.drawnOn === surface || cells === undefined || starting) {
       return;
     }
     view.drawnOn = surface;
@@ -581,15 +610,21 @@ export class Views {
     if (png === undefined) {
       // Pruned, or never written: show the card without an empty box.
       view.cells.inline = undefined;
-      this.onChange(view);
-      this.#screen.redraw();
+      this.#changed(view);
     } else if (!view.open) {
       this.#screen.draw(view.images.inline, cells, { png });
     }
   }
 
-  /** The size of a picture on disk that fits in `cols`, for a view whose size wasn't saved with the session. */
-  posterCells(id: string, cols: number): Cells | undefined {
+  /** The size of a picture on disk that fits in the transcript, for a view whose size wasn't saved with the session. */
+  posterCells(id: string, cols: number, height?: number): Cells | undefined {
+    // Pictures from full screen are here too, and those are taller than this.
+    const { rows } = inlineCells(
+      { spec: {}, kind: "image", height },
+      cols,
+      this.#screen.rows,
+      this.#cell,
+    );
     let names: string[];
     try {
       names = readdirSync(this.#options.cacheDirectory);
@@ -601,7 +636,7 @@ export class Views {
       .map((name) => /-(\d+)x(\d+)\.png$/.exec(name))
       .filter((match) => match !== null)
       .map((match) => ({ cols: Number(match[1]), rows: Number(match[2]) }))
-      .filter((cells) => cells.cols <= cols)
+      .filter((cells) => cells.cols <= cols && cells.rows <= rows)
       .sort((a, b) => b.cols - a.cols)[0];
   }
 
@@ -662,7 +697,10 @@ export class Views {
         break;
       case "page":
         if (event.loading === true && !view.page.loading) {
-          forgetProblems(view);
+          view.problems = 0;
+        } else if (event.loading === false && view.settled) {
+          // A page that reloads by itself doesn't settle again.
+          view.settledProblems = view.problems;
         }
         for (const key of ["title", "url", "loading", "back", "forward", "zoom"] as const) {
           if (event[key] !== undefined && event[key] !== null) {
@@ -683,8 +721,7 @@ export class Views {
         if (event.level === "error") {
           view.errorCount += 1;
           view.problems += 1;
-          view.problem = String(event.text).slice(0, 2000);
-          view.errors = [...view.errors, view.problem].slice(-MAX_ERRORS);
+          view.errors = [...view.errors, String(event.text).slice(0, 2000)].slice(-MAX_ERRORS);
           if (view.place === "full" || view.problems <= MAX_COUNTED + 1) {
             break;
           }
@@ -722,8 +759,7 @@ export class Views {
       default:
         return;
     }
-    this.onChange(view);
-    this.#screen.redraw();
+    this.#changed(view);
   }
 
   async #onFrame(view: View, event: RendererEvent): Promise<void> {
@@ -755,7 +791,7 @@ export class Views {
       return;
     }
     await this.#screen.drained();
-    // Nobody can see a covered view, so it waits with its next frame until closeFull() asks for it.
+    // Nobody can see this view, so it waits with its next frame until #uncover() asks for it.
     view.behind = this.#activity(view) === "background";
     ack(true, !view.behind);
   }
@@ -836,11 +872,6 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pr
     signal.addEventListener("abort", abort, { once: true });
     work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
-}
-
-function forgetProblems(view: View): void {
-  view.problem = undefined;
-  view.problems = 0;
 }
 
 function wake(view: View): void {

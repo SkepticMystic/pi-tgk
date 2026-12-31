@@ -6,6 +6,9 @@
 - Page dialogs and dropdown menus can be answered with the mouse in full-screen views.
 - A chart no longer freezes while it's on the screen. `idleMinutes` now counts from when a view was last visible or used.
 - In pi's fullscreen mode, views slow down while they're scrolled out of sight.
+- The error count on a card follows a page that reloads itself.
+- In narrow windows, `✕ close` stays in the toolbar and `↗ browser` makes way.
+- The message from `↗ browser` goes away with the next key or click.
 - `↗ browser` copies the page's address when no browser could be opened, instead of saying that one was.
 - `↗ browser` works on WSL when pi runs in a directory with a very long path.
 

@@ -385,6 +385,8 @@ test("/tgk open names views as their cards do", async () => {
 });
 
 const CHART = '```echarts\n{"title":{"text":"Speed"},"series":[]}\n```';
+const lastOpened = (requests: Array<{ op: string; view: string }>) =>
+  requests.findLast(({ op }) => op === "open")!.view;
 const drawnRows = (markdown: string) =>
   new Markdown(markdown, 1, 0, {
     code: (text: string) => text,
@@ -402,7 +404,7 @@ test("a chart in a reply is drawn between its paragraphs, once its block is comp
   assert.equal(pi.requests().filter(({ op }) => op === "open").length, 0);
   const reply = `Before\n${CHART}\nAfter`;
   pi.reply(reply, streaming);
-  await until(() => pi.refreshes() > 0 && /ctrl\+alt\+g to expand/.test(pi.reply(reply)));
+  await until(() => pi.requests().some(({ op }) => op === "ack"));
   const lines = drawnRows(pi.reply(reply));
   assert.ok(lines.every((line) => visibleWidth(line) <= 100));
   const pictures = lines.filter((line) => line.includes("\u{10EEEE}"));
@@ -416,10 +418,65 @@ test("a chart in a reply is drawn between its paragraphs, once its block is comp
   assert.equal(pi.requests().filter(({ op }) => op === "open").length, 1);
 });
 
+test("a chart in a reply takes its final form at once, so the transcript is drawn only once", async () => {
+  const pi = await load();
+  const acks = () => pi.requests().filter(({ op }) => op === "ack").length;
+  // The first one may be wrong: only the renderer knows the size of a cell.
+  pi.reply(CHART);
+  await until(() => acks() === 1 && pi.refreshes() === 1);
+  const second = CHART.replace("Speed", "Size");
+  const first = pi.reply(second);
+  assert.match(first, /to expand/);
+  await until(() => acks() === 2);
+  const change = { view: lastOpened(pi.requests()), option: {} };
+  await pi.tools.get("tgk_update").execute("id", change, undefined, undefined, pi.ctx);
+  assert.equal(pi.reply(second), first);
+  assert.equal(pi.refreshes(), 1);
+});
+
+test("a reply that has left the transcript stops asking for redraws", async () => {
+  const pi = await load();
+  pi.reply(CHART);
+  await until(() => pi.refreshes() === 1);
+  const view = lastOpened(pi.requests());
+  const update = () =>
+    pi.tools.get("tgk_update").execute("id", { view, option: {} }, undefined, undefined, pi.ctx);
+  // Nothing draws it again from here on, though it would look different.
+  pi.theme.fg = (_color: string, text: string) => `<${text}>`;
+  await update();
+  // Nothing happening has no event to wait for, and a redraw is put off for 50 ms.
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(pi.refreshes(), 1);
+});
+
+test("a reply shows a file as it is now, not as it was for an earlier reply", async () => {
+  const pi = await load();
+  const block = '```tgk\n{"image":"plot.png"}\n```';
+  const opened = () => pi.requests().filter(({ op }) => op === "open").length;
+  writeFileSync(join(pi.directory, "plot.png"), "one");
+  pi.reply(block);
+  await until(() => opened() === 1);
+  pi.reply(block);
+  writeFileSync(join(pi.directory, "plot.png"), "another");
+  pi.reply(block);
+  await until(() => opened() === 2);
+});
+
+test("a reply says so when its view can't be started from it", async () => {
+  const pi = await load({ config: { tgPath: "/nope" } });
+  const saved = { messageId: "m1" };
+  assert.match(pi.reply(CHART, saved), /to load/);
+  void pi.commands.get("tgk").handler("open", pi.ctx);
+  await until(() => pi.refreshes() === 1);
+  pi.overlay()!.done();
+  assert.match(pi.reply(CHART, saved), /✗ The "tgPath" setting/);
+});
+
 test("a resumed reply shows its saved picture and runs only when opened", async () => {
   const pi = await load();
   const saved = { messageId: "m1" };
-  await until(() => /to expand/.test(pi.reply(CHART)));
+  pi.reply(CHART);
+  await until(() => pi.requests().some(({ op }) => op === "ack"));
   await pi.events.get("session_shutdown")!({ reason: "reload" });
   const opened = () => pi.requests().filter(({ op }) => op === "open").length;
   assert.equal(opened(), 1);
@@ -458,7 +515,6 @@ test("replies never show what needs approval, and stay as written without graphi
   assert.equal(plain.reply(CHART), CHART);
   const rules = async (from: typeof pi) => {
     const systemPromptOptions = { toolGuidelines: { tgk_show: ["a"] } };
-    await from.events.get("before_agent_start")!({ systemPromptOptions });
     await from.events.get("before_agent_start")!({ systemPromptOptions });
     return systemPromptOptions.toolGuidelines.tgk_show.length;
   };

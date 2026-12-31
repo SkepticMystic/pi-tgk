@@ -30,9 +30,12 @@ const MOUSE_PIXELS = "\x1b[?1016h";
 const ASK_CELL_SIZE = "\x1b[16t";
 
 export type Key = { key: string; ctrl: boolean; shift: boolean; alt: boolean };
-type Button = { label: string; dim?: boolean; accent?: boolean; press: () => void };
+type Button = { label: string; color?: "dim" | "accent"; press: () => void };
 /** A point on the screen or the picture. Measured in cells, but not always whole ones. */
 type Spot = Pick<TuiMouseEvent, "x" | "y" | "shift" | "alt" | "ctrl">;
+type Mouse = Spot & Pick<TuiMouseEvent, "type" | "button" | "wheelDelta">;
+/** The least room for a menu's options before other things in its line make way. */
+const MENU_ROOM = 12;
 
 export class FullScreen implements Component {
   readonly capturesViewportInput = true;
@@ -49,6 +52,8 @@ export class FullScreen implements Component {
   #measured = "";
   /** Everything outside the picture that can be clicked. */
   #hits: Array<{ row: number; from: number; to: number; press: () => void }> = [];
+  /** The result of the last button, until the user does something else. */
+  #notice: string | undefined;
   #choice = 0;
   /** The menu that `#choice` belongs to. */
   #menu: View["menu"];
@@ -159,8 +164,8 @@ export class FullScreen implements Component {
     }
     const { back, forward, loading, zoom = 1, url } = view.page;
     const before: Button[] = [
-      { label: "‹ back", dim: back !== true, press: () => this.#history(-1) },
-      { label: "forward ›", dim: forward !== true, press: () => this.#history(1) },
+      { label: "‹ back", color: back ? undefined : "dim", press: () => this.#history(-1) },
+      { label: "forward ›", color: forward ? undefined : "dim", press: () => this.#history(1) },
       {
         label: loading ? "✕ stop" : "⟳ reload",
         press: () => this.#views.input(view, { op: loading ? "stop" : "reload" }),
@@ -170,11 +175,15 @@ export class FullScreen implements Component {
       { label: "−", press: () => this.#zoom(-1) },
       { label: `${Math.round(zoom * 100)}%`, press: () => this.#zoom(0) },
       { label: "+", press: () => this.#zoom(1) },
-      ...(url !== undefined && /^https?:/i.test(url)
-        ? [{ label: "↗ browser", press: () => this.#openOutside(url) }]
-        : []),
       { label: "✕ close", press: this.#close },
     ];
+    if (url !== undefined && /^https?:/i.test(url)) {
+      const browser = { label: "↗ browser", press: () => this.#openOutside(url) };
+      // The way out matters more.
+      if (sizeOf([...before, browser, ...after]) <= width) {
+        after.splice(-1, 0, browser);
+      }
+    }
     const start = this.#place(before, 0, 0);
     const room = Math.max(0, width - sizeOf(before) - sizeOf(after));
     const shown = url === undefined || url.startsWith("about:") ? (view.title ?? "") : url;
@@ -189,7 +198,7 @@ export class FullScreen implements Component {
 
   #openOutside(url: string): void {
     void this.#browse(url).then((message) => {
-      this.#view.hover = message;
+      this.#notice = message;
       this.#screen.redraw();
     });
   }
@@ -197,9 +206,9 @@ export class FullScreen implements Component {
   #place(buttons: Button[], from: number, row: number): string {
     let line = "";
     let at = from;
-    for (const { label, dim, accent, press } of buttons) {
+    for (const { label, color, press } of buttons) {
       this.#hits.push({ row, from: at, to: at + visibleWidth(label), press });
-      line += `${dim ? this.#theme.fg("dim", label) : accent ? this.#theme.fg("accent", label) : label}  `;
+      line += `${color === undefined ? label : this.#theme.fg(color, label)}  `;
       at += visibleWidth(label) + 2;
     }
     return line;
@@ -208,14 +217,15 @@ export class FullScreen implements Component {
   #footer(width: number, row: number): string {
     const theme = this.#theme;
     this.#trackMenu();
-    const { dialog, menu, hover, failure, problem, natural, shown, kind, status } = this.#view;
+    const { dialog, menu, failure, problems, errors, natural, shown, kind, status } = this.#view;
+    const hover = this.#notice ?? this.#view.hover;
     if (dialog !== undefined) {
       // The page chooses how long the message is, so it gets what the answer and the keys leave over.
       const typed = [...printable(dialog.answer)]
         .slice(-Math.max(1, Math.floor(width / 4)))
         .join("");
       const answer = `${dialog.kind === "prompt" ? ` ${theme.bold(`${typed}▏`)}` : ""}  `;
-      const accept = { accent: true, press: () => this.#answer(dialog, true) };
+      const accept = { color: "accent" as const, press: () => this.#answer(dialog, true) };
       const buttons: Button[] =
         dialog.kind === "alert"
           ? [{ label: "[ Enter: Continue ]", ...accept }]
@@ -240,10 +250,10 @@ export class FullScreen implements Component {
     if (hover !== undefined) {
       return pad(printable(hover), width);
     }
-    if (problem !== undefined) {
+    if (problems > 0) {
       const rest = " · Esc to return";
       const message = truncateToWidth(
-        `✗ ${printable(problem)}`,
+        `✗ ${printable(errors.at(-1) ?? "")}`,
         Math.max(0, width - rest.length),
         "…",
       );
@@ -270,10 +280,18 @@ export class FullScreen implements Component {
   /** As many options as fit around the chosen one, with arrows to the rest. */
   #menuBar(menu: MenuItem[], width: number, row: number): string {
     const choice = this.#choice;
-    const count = `${Math.min(choice + 1, menu.length)} of ${menu.length} · ↑↓ Enter  `;
-    const cancel: Button[] = [
-      { label: "[ Esc: Cancel ]", press: () => this.#pick(menu, undefined) },
-    ];
+    let count = `${Math.min(choice + 1, menu.length)} of ${menu.length} · ↑↓ Enter  `;
+    let cancel: Button[] = [{ label: "[ Esc: Cancel ]", press: () => this.#pick(menu, undefined) }];
+    // Both arrows take three cells, whether or not they're there.
+    let room = width - (menu.length > 1 ? 6 : 0) - visibleWidth(count) - sizeOf(cancel);
+    if (room < MENU_ROOM) {
+      room += visibleWidth(count);
+      count = "";
+    }
+    if (room < MENU_ROOM) {
+      room += sizeOf(cancel);
+      cancel = [];
+    }
     const arrow = (label: string, to: number): Button => ({
       label,
       press: () => {
@@ -282,30 +300,18 @@ export class FullScreen implements Component {
         }
       },
     });
-    // Both arrows take three cells, whether or not they're there.
-    const room = Math.max(1, width - visibleWidth(count) - sizeOf(cancel) - 6);
-    const option = (index: number): Button[] => {
-      const item = menu[index];
-      return item === undefined
-        ? []
-        : [
-            {
-              label: truncateToWidth(printable(item.label), Math.max(1, room - 2), "…"),
-              accent: index === choice,
-              press: () => this.#pick(menu, item.id),
-            },
-          ];
-    };
-    let options = option(choice);
-    let [first, last] = [choice, choice];
+    const options = menu.map(({ id, label }, index): Button => ({
+      label: truncateToWidth(printable(label), Math.max(1, room - 2), "…"),
+      color: index === choice ? "accent" : undefined,
+      press: () => this.#pick(menu, id),
+    }));
+    const fits = (from: number, to: number) =>
+      from >= 0 && to <= options.length && sizeOf(options.slice(from, to)) <= room;
+    let [first, end] = [choice, choice + 1];
     for (;;) {
-      const after = [...options, ...option(last + 1)];
-      const before = [...option(first - 1), ...options];
-      if (after.length > options.length && sizeOf(after) <= room) {
-        options = after;
-        last += 1;
-      } else if (before.length > options.length && sizeOf(before) <= room) {
-        options = before;
+      if (fits(first, end + 1)) {
+        end += 1;
+      } else if (fits(first - 1, end)) {
         first -= 1;
       } else {
         break;
@@ -313,8 +319,8 @@ export class FullScreen implements Component {
     }
     const buttons = [
       ...(first > 0 ? [arrow("‹", first - 1)] : []),
-      ...options,
-      ...(last < menu.length - 1 ? [arrow("›", last + 1)] : []),
+      ...options.slice(first, end),
+      ...(end < options.length ? [arrow("›", end)] : []),
     ];
     const line = this.#place(buttons, 0, row) + this.#theme.fg("dim", count);
     return line + this.#place(cancel, visibleWidth(line), row);
@@ -379,6 +385,7 @@ export class FullScreen implements Component {
       );
       return;
     }
+    this.#notice = undefined;
     const pasted = PASTE.exec(data)?.[1];
     const pressed = keyFrom(data);
     const { dialog, menu } = this.#view;
@@ -451,16 +458,19 @@ export class FullScreen implements Component {
     return this.#mouse({ ...event, x: event.x + 0.5, y: event.y + 0.5 });
   }
 
-  #mouse(event: TuiMouseEvent): TuiMouseEventResult {
+  #mouse(event: Mouse): TuiMouseEventResult {
     if (event.type === "click") {
       return { handled: true, render: false };
     }
     if (event.type === "press") {
+      this.#notice = undefined;
       const hit = this.#hits.find(
         ({ row, from, to }) => Math.floor(event.y) === row && event.x >= from && event.x < to,
       );
       if (hit !== undefined || event.y < 1) {
-        hit?.press();
+        if (event.button === "left") {
+          hit?.press();
+        }
         this.#screen.redraw();
         return { handled: true };
       }
@@ -493,7 +503,7 @@ export class FullScreen implements Component {
 
   // The renderer moves positions outside the page to its edge, so a click on the status line would land there.
   // Only a drag that started on the page may leave it.
-  #pointer(event: TuiMouseEvent): void {
+  #pointer(event: Mouse): void {
     const { inside, at } = this.#aim(event);
     const kind = event.type === "press" || event.type === "release" ? event.type : "move";
     const button = event.button === "none" ? "left" : event.button;
@@ -531,10 +541,6 @@ export class FullScreen implements Component {
       ...spot,
       type: (code & 32) !== 0 ? "move" : released ? "release" : "press",
       button: (["left", "middle", "right", "none"] as const)[code & 3] ?? "none",
-      screenX: Math.floor(x),
-      screenY: Math.floor(y),
-      width: this.#screen.cols,
-      height: this.#screen.rows,
     });
   }
 }

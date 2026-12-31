@@ -105,21 +105,20 @@ export function wantedFrom(input: ShowInput, cwd: string): Wanted {
   return { spec: { url, zoom }, kind: "page", title: title ?? name, height };
 }
 
+const HEIGHT = /(?:^|\s)--height(?:[\s=]+(\S+))?(?=\s|$)/;
+
 /** What `/tgk <argument>` shows: an address, an image, an HTML file, or a chart file, with an optional `--height`. */
 export function wantedFromArgument(
   raw: string,
   cwd: string,
   readText: (path: string) => string,
 ): Wanted {
-  const flag = /(?:^|\s)--height(?:[\s=]+(\S+))?(?=\s|$)/.exec(raw);
+  const flag = HEIGHT.exec(raw);
   if (flag !== null && !/^[1-9]\d*$/.test(flag[1] ?? "")) {
     throw new Error("--height needs a number of rows, such as --height 20.");
   }
   const height = flag === null ? undefined : Number(flag[1]);
-  const argument =
-    flag === null
-      ? raw
-      : (raw.slice(0, flag.index) + raw.slice(flag.index + flag[0].length)).trim();
+  const argument = raw.replace(HEIGHT, "").trim();
   if (argument === "") {
     throw new Error("Name a file or URL to show.");
   }

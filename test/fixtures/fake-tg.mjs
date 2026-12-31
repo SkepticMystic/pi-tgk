@@ -80,6 +80,11 @@ createInterface({ input: process.stdin })
       writeFileSync(`${cache}/${view}-${size.cols}x${size.rows}.png`, Buffer.from(PNG, "base64"));
       say({ event: "poster", view, file: "", generation: 1, ...size });
       if (op === "open" && fake !== "slow") say({ event: "settled", view });
+      if (request.spec?.html?.includes("reloads itself")) {
+        // As the real one does, it doesn't settle a second time.
+        say({ event: "page", view, loading: true });
+        say({ event: "page", view, loading: false });
+      }
       if (request.spec?.url?.endsWith("ticking")) {
         say({ event: "page", view, title: "Inbox" });
         setTimeout(() => say({ event: "page", view, title: "(1) Inbox" }), 100);

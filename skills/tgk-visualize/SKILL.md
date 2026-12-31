@@ -40,7 +40,7 @@ Keep one idea per view, and add a sentence on what to notice instead of repeatin
 
 An ` ```echarts ` code block holding an option is drawn in place, between your paragraphs. A ` ```tgk ` block takes the same JSON as `tgk_show`, for an SVG or image.
 
-- Use them only if an earlier `tgk_show` said "Shown inline", or your instructions mention them. Elsewhere the user sees the source.
+- Use them only if the rules in your instructions mention ` ```echarts ` blocks. Otherwise the user sees the source.
 - Start the block at the left margin, not inside a list or quote.
 - You get no errors, picture or view id back. For anything complex, live or worth checking, call `tgk_show`.
 

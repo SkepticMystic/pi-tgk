@@ -4,7 +4,9 @@
 // though, so its rows go in as inline code, as pi's own Mermaid diagrams do. pi keeps the lines it made from a
 // reply, so when a view changes what it takes to draw it, everything has to be drawn again.
 
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
+import { statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { MarkdownTransformContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Marked, type Tokens } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
@@ -13,7 +15,7 @@ import { placeholderRows } from "./kitty.ts";
 import type { Screen } from "./screen.ts";
 import { printable, type ShowInput, type Wanted, wantedFrom } from "./specs.ts";
 import { type Host, needsApproval, showParameters } from "./tools.ts";
-import { CARD_MARGIN, type View } from "./views.ts";
+import type { View } from "./views.ts";
 
 /** Skips the parsing for replies without such a block, which is nearly all of them. */
 const MENTIONED = /(?:`{3}|~{3})[ \t]*(?:echarts|tgk)\b/i;
@@ -42,7 +44,8 @@ export class Replies {
     this.#options = options;
     options.host.views.onChange = (view) => {
       const drawn = this.#drawn.get(view);
-      if (drawn !== undefined && this.#draw(view, drawn.width) !== drawn.text) {
+      const theme = this.#options.theme();
+      if (drawn && theme && this.#draw(view, drawn.width, theme) !== drawn.text) {
         this.#refresh();
       }
     };
@@ -52,15 +55,19 @@ export class Replies {
     if (!MENTIONED.test(markdown)) {
       return markdown;
     }
-    if (!this.#options.screen.canDraw) {
+    const theme = this.#options.theme();
+    if (!this.#options.screen.canDraw || theme === undefined) {
       this.missed = true;
       return markdown;
     }
-    const tokens = this.#parser.lexer(markdown);
+    // Only the blocks matter here, and this runs for every piece of a reply that arrives, so skip the text in them.
+    const lexer = new this.#parser.Lexer(this.#parser.defaults);
+    const tokens = lexer.blockTokens(markdown.replace(/\r\n?/g, "\n"), lexer.tokens);
     let out = "";
     tokens.forEach((token, index) => {
       const last = index === tokens.length - 1;
-      const block = token.type === "code" ? this.#block(token as Tokens.Code, last, context) : "";
+      const block =
+        token.type === "code" ? this.#block(token as Tokens.Code, last, context, theme) : "";
       if (block === "") {
         out += token.raw;
         return;
@@ -73,7 +80,12 @@ export class Replies {
   }
 
   /** The Markdown to show instead of a code block, or '' to leave it alone. */
-  #block(token: Tokens.Code, last: boolean, context: MarkdownTransformContext): string {
+  #block(
+    token: Tokens.Code,
+    last: boolean,
+    context: MarkdownTransformContext,
+    theme: Theme,
+  ): string {
     const language = token.lang?.trim().split(/\s+/, 1)[0]?.toLowerCase();
     if (language !== "echarts" && language !== "tgk") {
       return "";
@@ -81,37 +93,34 @@ export class Replies {
     const closed = CLOSED.exec(token.raw);
     // While it streams, a fence at the very end may still be growing.
     if (closed === null || (context.isStreaming && last && closed[1] === "")) {
-      const theme = this.#options.theme();
-      return context.isStreaming
-        ? codeSpan(theme?.fg("dim", "◆ preparing a view…") ?? "◆ preparing a view…")
-        : "";
+      return context.isStreaming ? codeSpan(theme.fg("dim", "◆ preparing a view…")) : "";
     }
     let wanted: Wanted;
     try {
       wanted = wantedFrom(inputFrom(language, token.text), this.#options.cwd());
     } catch (error) {
-      return this.#problem(token, (error as Error).message);
+      return problem(token, (error as Error).message, theme);
     }
-    const { host } = this.#options;
-    if (needsApproval(host, wanted)) {
+    const { views } = this.#options.host;
+    if (needsApproval(this.#options.host, wanted.spec.url)) {
       return "";
     }
-    // The same block always gets the same id, so that a resumed session finds its picture.
-    const digest = createHash("sha256").update(`${language}\n${token.text}`).digest("hex");
-    const id = `r${digest.slice(0, 16)}`;
+    // The same block always gets the same id, so that a resumed session finds its picture. When the file it names
+    // has changed, it's another picture.
+    const id = `r${hash("sha256", JSON.stringify([wanted, fileVersion(wanted)]), "hex").slice(0, 16)}`;
     const width = context.availableWidth;
     const view =
-      host.views.get(id) ?? host.views.restore(id, wanted, host.views.posterCells(id, width));
+      views.get(id) ?? views.restore(id, wanted, views.posterCells(id, width, wanted.height));
+    views.fitInline(view, width);
     // Only messages from an earlier session, or drawn again from the saved one, have an id.
     if (context.messageId === undefined && view.status === "asleep") {
-      view.status = "loading";
+      views.expect(view);
       void this.#run(view);
     }
-    host.views.fitInline(view, width + 2 * CARD_MARGIN);
-    host.views.ensureDrawn(view);
-    const text = this.#draw(view, width);
+    views.ensureDrawn(view);
+    const text = this.#draw(view, width, theme);
     this.#drawn.set(view, { text, width });
-    return view.failure === undefined ? text : this.#problem(token, view.failure);
+    return view.failure === undefined ? text : problem(token, view.failure, theme);
   }
 
   async #run(view: View): Promise<void> {
@@ -122,16 +131,13 @@ export class Replies {
         await views.settle(view);
       });
     } catch (error) {
-      view.status = "failed";
-      view.failure = (error as Error).message;
-      views.onChange(view);
+      views.fail(view, error as Error);
     }
   }
 
-  #draw(view: View, width: number): string {
-    const theme = this.#options.theme();
-    if (theme === undefined || view.failure !== undefined) {
-      return view.failure ?? "";
+  #draw(view: View, width: number, theme: Theme): string {
+    if (view.failure !== undefined) {
+      return view.failure;
     }
     const options = { ...this.#options, view, theme };
     const cells = view.cells.inline;
@@ -141,12 +147,6 @@ export class Replies {
     return [heading(options, title, width, true), ...rows].map(codeSpan).join("  \n");
   }
 
-  /** The block as written, and what's wrong with it. */
-  #problem(token: Tokens.Code, message: string): string {
-    const line = `✗ ${printable(message).replace(/\s+/g, " ")}`;
-    return `${token.raw.trimEnd()}\n\n${codeSpan(this.#options.theme()?.fg("error", line) ?? line)}`;
-  }
-
   #refresh(): void {
     if (this.#refreshing) {
       return;
@@ -154,6 +154,9 @@ export class Replies {
     this.#refreshing = true;
     setTimeout(() => {
       this.#refreshing = false;
+      // Replies that are still in the transcript come back when it's drawn. One that has gone would otherwise
+      // never catch up with its view, and cause this again and again.
+      this.#drawn.clear();
       this.#options.screen.refresh();
     }, REFRESH_MS).unref();
   }
@@ -175,6 +178,23 @@ function inputFrom(language: "echarts" | "tgk", source: string): ShowInput {
     throw new Error("A tgk block must hold the same JSON as tgk_show takes.");
   }
   return input as ShowInput;
+}
+
+/** Tells versions of a local image or page apart. Feeds change all the time, so they don't count. */
+function fileVersion({ spec: { image, url } }: Wanted): string {
+  try {
+    const file = url?.startsWith("file:") ? fileURLToPath(url) : image;
+    const info = file === undefined ? undefined : statSync(file);
+    return info === undefined ? "" : `${info.mtimeMs} ${info.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+/** The block as written, and what's wrong with it. */
+function problem(token: Tokens.Code, message: string, theme: Theme): string {
+  const line = `✗ ${printable(message).replace(/\s+/g, " ")}`;
+  return `${token.raw.trimEnd()}\n\n${codeSpan(theme.fg("error", line))}`;
 }
 
 /** Inline code keeps spaces and symbols as they are. The fence has to be longer than any run of backticks inside. */

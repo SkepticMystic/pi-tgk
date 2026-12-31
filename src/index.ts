@@ -32,6 +32,7 @@ import {
   type Details,
   ERRORS_REPORTED,
   type Host,
+  needsApproval,
   pruneLooks,
   SHOW,
   show,
@@ -247,10 +248,8 @@ export default function tgk(pi: ExtensionAPI): void {
 
   pi.on("before_agent_start", ({ systemPromptOptions }) => {
     // Where these blocks aren't drawn, the user would be left with the source of the chart.
-    const draws = screen.canDraw && (host.confirm !== "always" || host.approved);
-    const rules = systemPromptOptions.toolGuidelines?.[SHOW];
-    if (draws && rules !== undefined && !rules.includes(REPLY_GUIDELINE)) {
-      systemPromptOptions.toolGuidelines![SHOW] = [...rules, REPLY_GUIDELINE];
+    if (screen.canDraw && !needsApproval(host)) {
+      systemPromptOptions.toolGuidelines?.[SHOW]?.push(REPLY_GUIDELINE);
     }
   });
 

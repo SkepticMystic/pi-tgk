@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "vite-plus/test";
@@ -66,6 +66,12 @@ function setup({ draws = true, liveViews = 6 } = {}) {
 
 const tuiContext = { cwd: "/w", mode: "tui", hasUI: true } as never;
 const printContext = { cwd: "/w", mode: "print", hasUI: false } as never;
+const theme = {
+  fg: (_color: string, text: string) => text,
+  bold: (text: string) => text,
+} as never;
+const showChart = async ({ views, host }: { views: Views; host: Host }) =>
+  views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
 const until = async (done: () => boolean) => {
   for (let tries = 0; !done(); tries += 1) {
     assert.ok(tries < 200, "timed out");
@@ -153,9 +159,9 @@ test("the latest error is kept until the page loads again", async () => {
     tuiContext,
   );
   const view = views.get(result.details.view!)!;
-  assert.match(view.problem!, /boom/);
+  assert.equal(view.problems, 1);
   await update(host, { view: view.id, reload: true }, undefined, tuiContext);
-  assert.equal(view.problem, undefined);
+  assert.equal(view.problems, 0);
 });
 
 test("updates check the kind of view", async () => {
@@ -476,9 +482,7 @@ test("resizing does not count as using a view, and leaves full screen alone", as
 
 test("views behind full screen slow down and hold their frames until it closes", async () => {
   const { views, host, requests } = setup();
-  const shown = async () =>
-    views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
-  const [full, covered] = [await shown(), await shown()];
+  const [full, covered] = [await showChart({ views, host }), await showChart({ views, host })];
   const sent = (id: string, op: string) =>
     requests().filter((request) => request.view === id && request.op === op);
   await until(() => sent(covered.id, "ack").length === 1);
@@ -494,7 +498,7 @@ test("views behind full screen slow down and hold their frames until it closes",
     ],
   );
   // A tool call made meanwhile still finishes.
-  const added = await shown();
+  const added = await showChart({ views, host });
   assert.equal(added.settled, true);
   assert.equal(sent(added.id, "open")[0].activity, "background");
   assert.equal(sent(covered.id, "credit").length, 0);
@@ -511,9 +515,7 @@ test("views behind full screen slow down and hold their frames until it closes",
 
 test("a view that froze behind full screen shows its latest picture afterwards", async () => {
   const { views, host, written, requests } = setup();
-  const shown = async () =>
-    views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
-  const [full, covered] = [await shown(), await shown()];
+  const [full, covered] = [await showChart({ views, host }), await showChart({ views, host })];
   await views.openFull(full, { cols: 100, rows: 38 });
   views.fitInline(covered, 80);
   await until(() =>
@@ -539,10 +541,6 @@ test("a card keeps its title when a settled page changes its own", async () => {
     tuiContext,
   );
   const view = views.get(details.view!)!;
-  const theme = {
-    fg: (_color: string, text: string) => text,
-    bold: (text: string) => text,
-  } as never;
   const card = new Card({ view, views, screen, theme, shortcut: "", onOpen() {} });
   await until(() => view.page.title === "Inbox");
   const [before] = card.render(80);
@@ -561,10 +559,6 @@ test("a card counts errors, holding the count in regular mode until the view set
     tuiContext,
   );
   const view = views.get(details.view!)!;
-  const theme = {
-    fg: (_color: string, text: string) => text,
-    bold: (text: string) => text,
-  } as never;
   const card = new Card({ view, views, screen, theme, shortcut: "", onOpen() {} });
   const heading = (width = 80) => card.render(width)[0]!;
   assert.match(heading(), /1 error · click to expand$/);
@@ -584,10 +578,6 @@ test("a card counts errors, holding the count in regular mode until the view set
 
 test("a card offers to expand an image only if it was scaled down", async () => {
   const { views, screen, host } = setup();
-  const theme = {
-    fg: (_color: string, text: string) => text,
-    bold: (text: string) => text,
-  } as never;
   for (const [image, offered] of [
     ["large.png", true],
     ["small.png", false],
@@ -656,6 +646,38 @@ test("a view scrolled away slows down and holds its frames until it is back", as
   assert.equal(activities().at(-1), "visible");
 });
 
+test("a view out of sight when the renderer stops still shows its latest picture afterwards", async () => {
+  const { views, host, tui, written, requests } = setup();
+  const view = await showChart({ views, host });
+  Object.assign(tui, { getScreenLines: () => [] });
+  await until(() => requests().some(({ op }) => op === "ack"));
+  views.track(Date.now() + 1500);
+  views.fitInline(view, 80);
+  await until(() => requests().some(({ op, credit }) => op === "ack" && credit === false));
+  await views.stop();
+  written.length = 0;
+  views.ensureDrawn(view);
+  await until(() => written.some((data) => data.includes(`i=${view.images.inline},`)));
+});
+
+test("a saved full-screen picture isn't taken for the one in the transcript", () => {
+  const { views, host } = setup();
+  for (const size of ["98x19", "100x38"]) {
+    writeFileSync(join(host.cacheDirectory, `r1-${size}.png`), "");
+  }
+  assert.deepEqual(views.posterCells("r1", 120), { cols: 98, rows: 19 });
+  assert.equal(views.posterCells("r1", 60), undefined);
+});
+
+test("the error count follows a page that reloads itself", async () => {
+  const { views, host } = setup();
+  const html = "<script>throw 1</script> reloads itself";
+  const { details } = await show(host, { html }, undefined, undefined, tuiContext);
+  const view = views.get(details.view!)!;
+  await until(() => view.page.loading === false);
+  assert.deepEqual([view.problems, view.settledProblems], [0, 0]);
+});
+
 test("a chart on the screen stays live however long it's watched, and freezes once it isn't", async () => {
   for (const mode of ["fullscreen", "regular"]) {
     const { views, host, tui } = setup();
@@ -689,14 +711,12 @@ test("views out of sight freeze before one that is being watched", async () => {
   const { views, host, tui } = setup({ liveViews: 2 });
   let lines: string[] = [];
   Object.assign(tui, { getScreenLines: () => lines });
-  const add = async () =>
-    views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
-  const watched = await add();
+  const watched = await showChart({ views, host });
   lines = placeholderRows(watched.images.inline, { cols: 9, rows: 3 });
   watched.usedAt -= 1000;
-  const other = await add();
+  const other = await showChart({ views, host });
   views.track();
-  await add();
+  await showChart({ views, host });
   assert.deepEqual([watched.open, other.open], [true, false]);
 });
 
