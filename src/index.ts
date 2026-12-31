@@ -29,6 +29,9 @@ import {
 } from "./specs.ts";
 import {
   attachLooks,
+  CLOSE,
+  close,
+  closeParameters,
   type Details,
   ERRORS_REPORTED,
   type Host,
@@ -44,11 +47,13 @@ import {
 import { type View, Views } from "./views.ts";
 
 const ENTRY = "tgk-view";
+const CLOSED_ENTRY = "tgk-closed";
 const REPLY_GUIDELINE = `To put a chart in the middle of an explanation, write its ECharts option as JSON in an \`\`\`echarts code block, which the user sees drawn in place. Use ${SHOW} instead to get errors back or to change the chart later, and a \`\`\`json block when the user wants to read the option itself.`;
 // Pictures to send again when pi leaves its fullscreen mode and prints the transcript.
 const REPLAYED = 8;
 
 type Entry = { wanted: Wanted; details: Details };
+type ClosedEntry = { view: string };
 
 export default function tgk(pi: ExtensionAPI): void {
   const home = join(getAgentDir(), "tgk");
@@ -59,7 +64,8 @@ export default function tgk(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined;
   let background: string | null = config.background || null;
   let found: Found | undefined;
-  let fullScreen = false;
+  /** The view that is full screen, and how to leave it. */
+  let shown: { view: View; close?: () => void } | undefined;
 
   const copy = (text: string) => void copyToClipboard(text).catch(() => undefined);
   const views = new Views({
@@ -101,11 +107,17 @@ export default function tgk(pi: ExtensionAPI): void {
     approved: false,
     canDraw: () => screen.canDraw,
     onApproved: () => replies.retry(),
+    dismiss: (view) => {
+      if (shown?.view === view) {
+        shown.close?.();
+      }
+    },
+    onClosed: (view) => pi.appendEntry<ClosedEntry>(CLOSED_ENTRY, { view: view.id }),
     progress: new Set(),
   };
 
   const open = async (view: View): Promise<void> => {
-    if (context?.mode !== "tui" || fullScreen) {
+    if (context?.mode !== "tui" || shown !== undefined || view.status === "closed") {
       return;
     }
     if (!screen.canDraw) {
@@ -115,25 +127,28 @@ export default function tgk(pi: ExtensionAPI): void {
       );
       return;
     }
-    fullScreen = true;
+    shown = { view };
     try {
       await context.ui.custom<void>(
-        (_tui, theme, _keys, done) =>
-          new FullScreen({
+        (_tui, theme, _keys, done) => {
+          const leave = () => done();
+          shown = { view, close: leave };
+          return new FullScreen({
             view,
             views,
             screen,
             theme,
-            close: () => done(),
+            close: leave,
             browse: (url) => browse(url, screen.graphics.remote, copy),
-          }),
+          });
+        },
         {
           overlay: true,
           overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0 },
         },
       );
     } finally {
-      fullScreen = false;
+      shown = undefined;
       screen.redraw();
     }
   };
@@ -247,6 +262,36 @@ export default function tgk(pi: ExtensionAPI): void {
     },
   });
 
+  pi.registerTool({
+    name: CLOSE,
+    label: "Close view",
+    description:
+      "Stop a view shown by tgk_show and remove its picture from the transcript. It can't be reopened. Set keep to stop it but leave its last picture.",
+    promptSnippet: "Stop or remove a view shown with tgk_show",
+    promptGuidelines: [
+      `Use ${CLOSE} when a view is no longer wanted, instead of blanking it with ${UPDATE}.`,
+    ],
+    parameters: closeParameters,
+    renderShell: "self",
+    // An update made just before must be finished first.
+    executionMode: "sequential",
+    execute: async (_id, params) => close(host, params),
+    renderCall: (args, theme) =>
+      new Text(
+        `${theme.fg("accent", "◆")} ${theme.bold(args.keep ? "Stop" : "Close")} ${theme.fg("muted", printable(String(args.view ?? "")))}`,
+        1,
+        0,
+      ),
+    renderResult: (result, { expanded }, theme, { isError }) =>
+      isError || expanded
+        ? new Text(
+            theme.fg(isError ? "error" : "muted", printableLines(textOf(result.content))),
+            1,
+            0,
+          )
+        : new Container(),
+  });
+
   pi.on("before_agent_start", ({ systemPromptOptions }) => {
     // Where these blocks aren't drawn, the user would be left with the source of the chart.
     if (screen.canDraw && !needsApproval(host)) {
@@ -270,10 +315,11 @@ export default function tgk(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("tgk", {
-    description: "Show a file or URL, open a view full screen, or check the renderer",
+    description: "Show a file or URL, open or close a view, or check the renderer",
     getArgumentCompletions: (prefix) =>
       [
         { value: "open", label: "open", description: "Open a view full screen" },
+        { value: "close", label: "close", description: "Stop a view and remove its picture" },
         { value: "status", label: "status", description: "Check the terminal and the renderer" },
         { value: "stop", label: "stop", description: "Freeze every view and stop the renderer" },
       ].filter((item) => item.value.startsWith(prefix) && item.value !== prefix),
@@ -287,7 +333,15 @@ export default function tgk(pi: ExtensionAPI): void {
           screen.redraw();
           ctx.ui.notify("Stopped the tgk renderer. Open a view to start it again.", "info");
         } else if (argument === "open") {
-          await pick(ctx);
+          const view = await pick(ctx, "open", "Open full screen");
+          if (view !== undefined) {
+            await open(view);
+          }
+        } else if (argument === "close") {
+          const view = await pick(ctx, "close", "Close");
+          if (view !== undefined) {
+            ctx.ui.notify(textOf(close(host, { view: view.id }).content), "info");
+          }
         } else {
           await showArgument(argument, ctx);
         }
@@ -314,28 +368,29 @@ export default function tgk(pi: ExtensionAPI): void {
     pi.appendEntry<Entry>(ENTRY, { wanted, details: { view: view.id, cells: view.cells.inline } });
   };
 
-  const pick = async (ctx: ExtensionContext) => {
+  /** Asks which view to use, unless there is only one. */
+  const pick = async (
+    ctx: ExtensionContext,
+    command: string,
+    question: string,
+  ): Promise<View | undefined> => {
     if (ctx.mode !== "tui") {
-      throw new Error("/tgk open works only in interactive mode.");
+      throw new Error(`/tgk ${command} works only in interactive mode.`);
     }
     const all = views.list();
     if (all.length === 0) {
-      ctx.ui.notify("There are no views in this session yet.", "info");
-      return;
+      ctx.ui.notify("There are no views in this session.", "info");
+      return undefined;
     }
     if (all.length === 1) {
-      await open(all[0]!);
-      return;
+      return all[0];
     }
     const labels = all.map((view) => {
       const title = titleOf(view);
       return `${KIND_NAMES[view.kind]}${title === "" ? "" : ` · ${title}`} (${view.id})`;
     });
-    const choice = await ctx.ui.select("Open full screen", labels);
-    const view = choice === undefined ? undefined : all[labels.indexOf(choice)];
-    if (view !== undefined) {
-      await open(view);
-    }
+    const choice = await ctx.ui.select(question, labels);
+    return choice === undefined ? undefined : all[labels.indexOf(choice)];
   };
 
   const status = async (ctx: ExtensionContext): Promise<string> => {
@@ -363,7 +418,7 @@ export default function tgk(pi: ExtensionAPI): void {
       `Views: ${all.length}, ${all.filter((view) => view.open).length} live`,
       `Settings: ${configPath(getAgentDir())}`,
       ...problems.map((problem) => `  ! ${problem}`),
-      "Usage: /tgk <file or URL> [--height rows] · /tgk open · /tgk stop",
+      "Usage: /tgk <file or URL> [--height rows] · /tgk open · /tgk close · /tgk stop",
     ].join("\n");
   };
 
@@ -373,7 +428,7 @@ export default function tgk(pi: ExtensionAPI): void {
       handler: (ctx) => {
         const latest = views.list()[0];
         if (latest === undefined) {
-          ctx.ui.notify("There are no views in this session yet.", "info");
+          ctx.ui.notify("There are no views in this session.", "info");
           return;
         }
         return open(latest);
@@ -430,6 +485,11 @@ export default function tgk(pi: ExtensionAPI): void {
     }
     if (ctx.mode !== "tui") {
       return;
+    }
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type === "custom" && entry.customType === CLOSED_ENTRY) {
+        views.close((entry.data as ClosedEntry).view);
+      }
     }
     screen.graphics = await detectGraphics(config);
     // An empty widget is the supported way to reach the terminal that pi draws on.

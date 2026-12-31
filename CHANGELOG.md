@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Views can be closed: the model has a `tgk_close` tool, and you have `/tgk close`. A closed view stops, and only its title line stays in the transcript. The model can also stop a view and keep its last picture.
+
 ## [0.1.3] - 2026-12-31
 
 - The model can put charts and other views inside a reply, with an `echarts` or `tgk` code block.

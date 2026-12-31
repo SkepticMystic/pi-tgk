@@ -15,8 +15,11 @@ import type { Screen } from "./screen.ts";
 import { inlineCells, keepsOwnSize, type Wanted } from "./specs.ts";
 
 export type Place = "inline" | "full";
-/** `still` keeps its last picture; `asleep` came from an earlier session and hasn't run in this one. */
-export type Status = "asleep" | "loading" | "live" | "still" | "failed";
+/**
+ * `still` keeps its last picture; `asleep` came from an earlier session and hasn't run in this one. `closed` is for
+ * good: only the title line is left, because the transcript would otherwise make the view again.
+ */
+export type Status = "asleep" | "loading" | "live" | "still" | "failed" | "closed";
 export type Dialog = { kind: "alert" | "confirm" | "prompt"; message: string; answer: string };
 export type MenuItem = { id: number; label: string; selected: boolean; enabled: boolean };
 export type Outcome = { settled: boolean; failed?: string; errors: string[] };
@@ -113,6 +116,8 @@ export class Views {
   readonly #screen: Screen;
   readonly renderer: Renderer;
   readonly #views = new Map<string, View>();
+  /** The ids of closed views, including those from an earlier session that haven't been drawn in this one. */
+  readonly #closed = new Set<string>();
   readonly #snapshots = new Map<number, (png: string | undefined) => void>();
   /** The view that is full screen. It covers all the others. */
   #full: View | undefined;
@@ -162,8 +167,9 @@ export class Views {
     if (known !== undefined) {
       return known;
     }
-    const view = this.#add(id, wanted, "asleep");
-    view.cells.inline = cells;
+    const closed = this.#closed.has(id);
+    const view = this.#add(id, wanted, closed ? "closed" : "asleep");
+    view.cells.inline = closed ? undefined : cells;
     return view;
   }
 
@@ -209,13 +215,36 @@ export class Views {
     wake(view);
   }
 
+  /** Ends a view and removes its picture. It must not be full screen. */
+  close(id: string): void {
+    this.#closed.add(id);
+    const view = this.#views.get(id);
+    if (view === undefined || view.status === "closed") {
+      return;
+    }
+    this.renderer.send({ op: "close", view: id });
+    clearTimeout(view.resizing);
+    this.#screen.remove(view.images.inline);
+    view.open = false;
+    view.status = "closed";
+    view.failure = undefined;
+    view.behind = false;
+    view.cells = {};
+    view.updates = [];
+    wake(view);
+    this.#changed(view);
+  }
+
   get(id: string): View | undefined {
     return this.#views.get(id);
   }
 
-  /** Most recently used first. */
+  /** The views that aren't closed, most recently used first. */
   list(): View[] {
-    return [...this.#views.values()].reverse().sort((a, b) => b.usedAt - a.usedAt);
+    return [...this.#views.values()]
+      .filter((view) => view.status !== "closed")
+      .reverse()
+      .sort((a, b) => b.usedAt - a.usedAt);
   }
 
   // ── Running views ──────────────────────────────────────────────────────────────────────────
@@ -237,6 +266,9 @@ export class Views {
    */
   async run(view: View, signal?: AbortSignal): Promise<void> {
     await unlessAborted(this.renderer.start(), signal);
+    if (view.status === "closed") {
+      throw new Error("It was closed.");
+    }
     view.usedAt = view.seenAt = Date.now();
     if (view.open) {
       return;
@@ -339,6 +371,9 @@ export class Views {
   }
 
   fail(view: View, error: Error): void {
+    if (view.status === "closed") {
+      return;
+    }
     view.status = "failed";
     view.failure = error.message;
     this.#changed(view);
@@ -354,7 +389,7 @@ export class Views {
   settle(view: View, signal?: AbortSignal): Promise<Outcome> {
     const outcome = (): Outcome => ({
       settled: view.settled,
-      failed: view.failure,
+      failed: view.status === "closed" ? "It was closed." : view.failure,
       errors: [...view.errors],
     });
     if (view.settled || !view.open || signal?.aborted) {
@@ -662,7 +697,8 @@ export class Views {
       return;
     }
     const view = this.#views.get(event.view);
-    if (view === undefined) {
+    // Events sent before the renderer heard that a view closed must not revive it. Its frames still need a reply.
+    if (view === undefined || (view.status === "closed" && event.event !== "frame")) {
       return;
     }
     switch (event.event) {

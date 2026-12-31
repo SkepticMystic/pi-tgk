@@ -7,6 +7,8 @@ description: How to make good charts, diagrams and page previews with the tgk_sh
 
 `tgk_show` puts a live view in the user's transcript. Pass exactly one of `chart`, `url`, `html`, `svg` or `image`.
 
+`tgk_close` removes a view that is no longer wanted. Don't blank it with `tgk_update`. When a live feed has finished, `keep: true` stops the chart but leaves its last picture.
+
 Keep one idea per view, and add a sentence on what to notice instead of repeating the data. Views and their pictures are visible on screen and saved to disk, so never put secrets or tokens in them.
 
 ## Charts

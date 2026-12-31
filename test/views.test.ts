@@ -9,7 +9,7 @@ import { Card } from "../src/card.ts";
 import { placeholderRows } from "../src/kitty.ts";
 import { Screen } from "../src/screen.ts";
 import { wantedFrom } from "../src/specs.ts";
-import { attachLooks, type Host, show, update } from "../src/tools.ts";
+import { attachLooks, close, type Host, show, update } from "../src/tools.ts";
 import { Views } from "../src/views.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-tg.mjs");
@@ -53,6 +53,8 @@ function setup({ draws = true, liveViews = 6 } = {}) {
     approved: false,
     canDraw: () => screen.canDraw,
     onApproved: () => {},
+    dismiss: () => {},
+    onClosed: () => {},
     progress: new Set(),
   };
   const requests = () =>
@@ -182,6 +184,59 @@ test("updates check the kind of view", async () => {
   assert.deepEqual(requests().find((request) => request.op === "update").update, {
     appendData: { seriesIndex: 0, data: [1] },
   });
+});
+
+test("closing a view removes its picture for good", async () => {
+  const { views, screen, written, host, requests } = setup();
+  const view = await showChart({ views, host });
+  const card = new Card({ view, views, screen, theme, shortcut: "", onOpen() {} });
+  assert.ok(card.render(80).length > 1);
+  close(host, { view: view.id });
+  assert.ok(written.at(-1)!.includes(`a=d,d=I,i=${view.images.inline}`));
+  const lines = card.render(80);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /Chart.* closed$/);
+  assert.deepEqual(views.list(), []);
+  await until(() => requests().some(({ op, view: id }) => op === "close" && id === view.id));
+  await assert.rejects(
+    update(host, { view: view.id, option: {} }, undefined, tuiContext),
+    /was closed/,
+  );
+  assert.throws(() => close(host, { view: view.id }), /was closed/);
+  assert.throws(() => close(host, { view: "nope" }), /no view "nope"/);
+});
+
+test("a view closed while it starts or draws stays closed", async () => {
+  const { views, host, requests } = setup();
+  const starting = views.restore("a", wantedFrom({ chart: {} }, "/w"), undefined);
+  const run = views.run(starting);
+  views.close("a");
+  await assert.rejects(run, /It was closed/);
+  views.fail(starting, new Error("late"));
+  assert.equal(starting.status, "closed");
+  assert.ok(!requests().some(({ op }) => op === "open"));
+
+  // The stand-in renderer answers this one after it has been closed.
+  const drawing = views.restore("b", wantedFrom({ chart: {} }, "/w"), undefined);
+  await views.run(drawing);
+  views.close("b");
+  await until(() => requests().some(({ op, view }) => op === "ack" && view === "b"));
+  assert.deepEqual([drawing.status, drawing.cells], ["closed", {}]);
+
+  const showing = show(host, { chart: { fake: "slow" } }, undefined, undefined, tuiContext);
+  await until(() => views.list()[0]?.status === "live");
+  views.close(views.list()[0]!.id);
+  await assert.rejects(showing, /It was closed/);
+});
+
+test("a view can be stopped with its last picture kept, and runs again when updated", async () => {
+  const { views, host } = setup();
+  const view = await showChart({ views, host });
+  const { cells } = view;
+  close(host, { view: view.id, keep: true });
+  assert.deepEqual([view.open, view.status, view.cells], [false, "still", cells]);
+  await update(host, { view: view.id, option: {} }, undefined, tuiContext);
+  assert.equal(view.open, true);
 });
 
 test("the oldest views freeze past the limit, and images do not count", async () => {

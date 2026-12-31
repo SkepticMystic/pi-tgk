@@ -33,6 +33,7 @@ Or show something yourself:
 | `/tgk localhost:3000`       | Shows a web page                                                                                       |
 | `/tgk shot.png --height 20` | Shows anything at a height you choose, in rows                                                         |
 | `/tgk open`                 | Picks a view to open full screen                                                                       |
+| `/tgk close`                | Picks a view to stop and remove from the transcript                                                    |
 | `/tgk status`               | Checks the terminal and the renderer, downloading it if needed                                         |
 | `/tgk stop`                 | Freezes every view and stops the renderer                                                              |
 
@@ -52,6 +53,7 @@ On pages, `Ctrl+C` copies the selected text (on macOS it returns, like `Esc`), `
 | ------------ | ----------------------------------------------------------------- |
 | `tgk_show`   | Show a `chart`, `url`, `html`, `svg` or `image`                   |
 | `tgk_update` | Merge a chart option, append points, or navigate or reload a page |
+| `tgk_close`  | Remove a view, or stop it and keep its last picture               |
 
 The model can also write a chart straight into a reply, as an `echarts` code block holding the option. A `tgk` block takes the same JSON as `tgk_show`. These are drawn where live views work and nothing needs your approval; otherwise you see the block as written. Open them with the shortcut or `/tgk open`: pi doesn't pass on clicks inside a reply. You see any errors in them, but the model doesn't.
 

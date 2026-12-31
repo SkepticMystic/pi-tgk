@@ -45,7 +45,7 @@ export class Card implements Component {
       views.ensureDrawn(view);
     }
     const picture = screen.canDraw ? view.cells.inline : undefined;
-    const fallback = screen.canDraw ? undefined : this.#still();
+    const fallback = screen.canDraw || view.status === "closed" ? undefined : this.#still();
     const title = titleOf(view);
     if (view.settled) {
       view.caption = title;
@@ -155,13 +155,16 @@ function errorsIn({ view, screen }: HeadingOptions, inReply: boolean): string {
   // In pi's regular mode the count waits for the view to settle, for the same reason that titles are fixed.
   const live = screen.tui?.mode === "fullscreen" && !inReply;
   const count = live ? view.problems : view.settledProblems;
-  if (count === 0 || view.status === "failed") {
+  if (count === 0 || view.status === "failed" || view.status === "closed") {
     return "";
   }
   return count > MAX_COUNTED ? `${MAX_COUNTED}+ errors` : `${count} error${count === 1 ? "" : "s"}`;
 }
 
 function hint({ view, screen, shortcut }: HeadingOptions, inReply: boolean): string {
+  if (view.status === "closed") {
+    return "closed";
+  }
   if (!screen.canDraw || view.status === "failed") {
     return "";
   }

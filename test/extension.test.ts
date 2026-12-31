@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, test, vi } from "vite-plus/test";
 import { type Component, Markdown, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import tgk from "../src/index.ts";
@@ -28,6 +29,7 @@ async function load({
   config = {},
   term = "ghostty",
   directory = mkdtempSync(join(tmpdir(), "pi-tgk-ext-")),
+  entries = [] as any[],
 } = {}) {
   const log = join(directory, "requests");
   for (const name of [
@@ -53,7 +55,6 @@ async function load({
   );
   const tools = new Map<string, any>();
   const events = new Map<string, Handler>();
-  const entries: any[] = [];
   const commands = new Map<string, any>();
   const shortcuts: string[] = [];
   const notices: string[] = [];
@@ -87,6 +88,7 @@ async function load({
     mode: "tui",
     hasUI: true,
     model: { input: ["text", "image"] },
+    sessionManager: { getEntries: () => entries },
     ui: {
       theme,
       setStatus() {},
@@ -116,7 +118,8 @@ async function load({
     registerMarkdownTransformer: (handler: Handler) => {
       transformer = handler;
     },
-    appendEntry: (_type: string, data: unknown) => entries.push({ data }),
+    appendEntry: (customType: string, data: unknown) =>
+      entries.push({ type: "custom", customType, data }),
     on: (name: string, handler: Handler) => events.set(name, handler),
   } as never);
   await events.get("session_start")!({}, ctx);
@@ -183,7 +186,7 @@ const at = (type: string, x: number, y: number) =>
 
 test("registers its tools, command and shortcut", async () => {
   const pi = await load();
-  assert.deepEqual([...pi.tools.keys()], ["tgk_show", "tgk_update"]);
+  assert.deepEqual([...pi.tools.keys()], ["tgk_show", "tgk_update", "tgk_close"]);
   assert.deepEqual([...pi.commands.keys()], ["tgk"]);
   assert.deepEqual(pi.shortcuts, ["ctrl+alt+g"]);
   assert.deepEqual(pi.widget().render(80), []);
@@ -293,6 +296,47 @@ test("a resumed session shows the picture again, even from loosely typed argumen
     again.draw({ ...result, details: { view: "other" } }, { chart: 5, svg: 1 }).render(100)[0]!,
     /Shown inline/,
   );
+});
+
+test("closing a view leaves full screen, and it stays closed in a resumed session", async () => {
+  const pi = await load();
+  const args = { chart: {}, title: "Speed" };
+  const result = await pi.show(args);
+  const card = pi.draw(result, args);
+  card.handleMouse!(click);
+  assert.ok(pi.overlay());
+  const { view } = result.details;
+  await pi.tools.get("tgk_close").execute("id", { view }, undefined, undefined, pi.ctx);
+  assert.equal(pi.overlay(), undefined);
+  assert.match(card.render(100).join("\n"), /^ ◆ Chart · Speed +closed$/);
+  // Leaving full screen is done only after a few microtasks.
+  await setImmediate();
+  card.handleMouse!(click);
+  assert.equal(pi.overlay(), undefined);
+  await pi.events.get("session_shutdown")!({ reason: "reload" });
+  const again = await load({ directory: pi.directory, entries: pi.entries });
+  assert.match(again.draw(result, args).render(100).join("\n"), /^ ◆ Chart · Speed +closed$/);
+});
+
+test("/tgk close asks which view, and closes one in a reply", async () => {
+  const pi = await load();
+  const run = () => pi.commands.get("tgk").handler("close", pi.ctx);
+  await run();
+  assert.match(pi.notices.at(-1)!, /no views/);
+  pi.reply(CHART);
+  await until(() => pi.requests().some(({ op }) => op === "ack"));
+  const inReply = lastOpened(pi.requests());
+  const shown = (await pi.show({ chart: {} })).details.view;
+  pi.ctx.ui.select = async (_title, options) => options.find((option) => option.includes(inReply))!;
+  const before = pi.refreshes();
+  await run();
+  await until(() => pi.refreshes() > before);
+  assert.match(pi.reply(CHART), /^`◆ Chart · Speed +closed`$/);
+  // With one left, there is nothing to ask.
+  pi.ctx.ui.select = async () => assert.fail("asked");
+  await run();
+  assert.match(pi.notices.at(-1)!, new RegExp(`closed \\(view ${shown}\\)`));
+  assert.equal(pi.requests().filter(({ op }) => op === "open").length, 2);
 });
 
 test("charts follow the terminal from dark to light", async () => {

@@ -1,4 +1,4 @@
-// The two tools the model gets: tgk_show and tgk_update.
+// The tools the model gets: tgk_show, tgk_update and tgk_close.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ import type { Outcome, View, Views } from "./views.ts";
 
 export const SHOW = "tgk_show";
 export const UPDATE = "tgk_update";
+export const CLOSE = "tgk_close";
 /** Starts the list of errors in a result. The card for an update looks for it. */
 export const ERRORS_REPORTED = "Errors reported";
 
@@ -107,6 +108,16 @@ export const updateParameters = Type.Object({
   look: Type.Optional(Type.Boolean({ description: "Also return a PNG of the result." })),
 });
 
+export const closeParameters = Type.Object({
+  view: Type.String({ description: "View id returned by tgk_show." }),
+  keep: Type.Optional(
+    Type.Boolean({
+      description:
+        "Only stop it, and leave its last picture in the transcript. Default: remove it.",
+    }),
+  ),
+});
+
 export type Host = {
   views: Views;
   cacheDirectory: string;
@@ -116,6 +127,10 @@ export type Host = {
   approved: boolean;
   /** Called when they do. */
   onApproved: () => void;
+  /** Leaves full screen if this view is there. */
+  dismiss: (view: View) => void;
+  /** Called when a view is closed, to remember it in the session. */
+  onClosed: (view: View) => void;
   /** Listeners for install progress, one per waiting call. */
   progress: Set<(message: string) => void>;
 };
@@ -159,10 +174,7 @@ export async function update(
   ctx: ExtensionContext,
 ): Promise<Result> {
   const { views } = host;
-  const view = views.get(input.view.trim());
-  if (view === undefined) {
-    throw new Error(`There is no view "${input.view}" in this session. Call ${SHOW} instead.`);
-  }
+  const view = find(host, input.view);
   const chart = input.option !== undefined || input.append !== undefined;
   const page = input.url !== undefined || input.reload === true;
   if (!chart && !page) {
@@ -210,6 +222,34 @@ export async function update(
     const outcome = await views.change(view, make, signal);
     return answer(host, view, outcome, input.look === true, signal, ctx, "Updated");
   });
+}
+
+/** Removes a view, or only stops it. */
+export function close(host: Host, input: Static<typeof closeParameters>): Result {
+  const view = find(host, input.view);
+  const kind = KIND_NAMES[view.kind];
+  host.dismiss(view);
+  let text: string;
+  if (input.keep === true) {
+    host.views.freeze(view);
+    text = `${kind} stopped (view ${view.id}). Its last picture stays in the transcript, and it runs again if the user opens it or you update it.`;
+  } else {
+    host.views.close(view.id);
+    host.onClosed(view);
+    text = `${kind} closed (view ${view.id}). Its picture is gone from the transcript.`;
+  }
+  return { content: [{ type: "text", text }], details: { view: view.id } };
+}
+
+function find({ views }: Host, id: string): View {
+  const view = views.get(id.trim());
+  if (view === undefined) {
+    throw new Error(`There is no view "${id}" in this session. Call ${SHOW} instead.`);
+  }
+  if (view.status === "closed") {
+    throw new Error(`View "${id}" was closed. Call ${SHOW} to show something new.`);
+  }
+  return view;
 }
 
 /** Whether the user has to agree before this is shown. */
