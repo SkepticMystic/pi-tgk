@@ -861,3 +861,14 @@ test("a chart isn't frozen halfway through its entry animation", async () => {
   await until(() => views.get(ids[1]!)!.settled);
   assert.deepEqual(live(), [false, true]);
 });
+
+test("the model can look at a view without changing it", async () => {
+  const { host, requests } = setup();
+  const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
+  const look = { view: details.view!, look: true };
+  const result = await update(host, look, undefined, tuiContext);
+  assert.match(textOf(result), /^Shown inline/);
+  assert.ok(result.details.look);
+  const ops = requests().map(({ op }) => op);
+  assert.deepEqual([ops.includes("update"), ops.includes("snapshot")], [false, true]);
+});

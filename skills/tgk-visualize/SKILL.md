@@ -82,4 +82,6 @@ tg=$(ls -t ${PI_CODING_AGENT_DIR:-~/.pi/agent}/tgk/releases/*/bin/tg | head -1)
 
 Set `look: true` when layout matters: dense charts, custom HTML, or CSS you just changed. Skip it for simple charts, because the picture costs tokens. Runtime errors come back either way.
 
+To see a view as it is now, such as after the user has changed something in it, call `tgk_update` with only `look: true`.
+
 If the tool says tgk can't be installed or isn't available for this platform, tell the user what it said instead of retrying.

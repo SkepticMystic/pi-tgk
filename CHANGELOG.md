@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The model can look at a view without changing it.
 - The first picture of a session comes sooner: the renderer starts while the model is still writing its call.
 - In pi's regular mode, moving the mouse over a full-screen view no longer makes pi draw the whole transcript for every movement.
 - On Linux, the renderer gives memory back after views freeze instead of holding on to it.

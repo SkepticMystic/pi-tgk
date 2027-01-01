@@ -105,7 +105,11 @@ export const updateParameters = Type.Object({
   ),
   url: Type.Optional(Type.String({ description: "Pages: go to this URL." })),
   reload: Type.Optional(Type.Boolean({ description: "Pages: reload." })),
-  look: Type.Optional(Type.Boolean({ description: "Also return a PNG of the result." })),
+  look: Type.Optional(
+    Type.Boolean({
+      description: "Also return a PNG of the result. On its own, shows you the view as it is now.",
+    }),
+  ),
 });
 
 export const closeParameters = Type.Object({
@@ -177,9 +181,9 @@ export async function update(
   const view = find(host, input.view);
   const chart = input.option !== undefined || input.append !== undefined;
   const page = input.url !== undefined || input.reload === true;
-  if (!chart && !page) {
+  if (!chart && !page && input.look !== true) {
     throw new Error(
-      "Nothing to update. Pass option or append for a chart, or url or reload for a page.",
+      "Nothing to update. Pass option or append for a chart, url or reload for a page, or look to see the view.",
     );
   }
   if (chart && view.kind !== "chart") {
@@ -218,6 +222,9 @@ export async function update(
     await views.settle(view, signal);
     if (signal?.aborted) {
       throw new Error("Cancelled.");
+    }
+    if (!chart && !page) {
+      return answer(host, view, await views.settle(view, signal), true, signal, ctx, "Shown");
     }
     const outcome = await views.change(view, make, signal);
     return answer(host, view, outcome, input.look === true, signal, ctx, "Updated");

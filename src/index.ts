@@ -267,8 +267,8 @@ export default function tgk(pi: ExtensionAPI): void {
     label: "Update view",
     description:
       "Change a view shown by tgk_show: merge an ECharts option, append points to a series, send a page to a new URL, or reload it. Returns any errors. " +
-      "Set look to see the result.",
-    promptSnippet: "Update a chart or page shown with tgk_show",
+      "Set look to see the result, or pass only look to see the view as it is now.",
+    promptSnippet: "Update or look at a view shown with tgk_show",
     parameters: updateParameters,
     renderShell: "self",
     // Updates to one view must apply in the order they were made.
@@ -283,7 +283,9 @@ export default function tgk(pi: ExtensionAPI): void {
             ? printable(String(args.url))
             : args.reload
               ? "reload"
-              : "";
+              : args.look
+                ? "look"
+                : "";
       const line = `${theme.fg("accent", "◆")} ${theme.bold("Update")} ${theme.fg("muted", `${printable(String(args.view ?? ""))}${what === "" ? "" : ` · ${what}`}`)}`;
       return new Text(expanded ? `${line}\n${theme.fg("muted", printableJson(args))}` : line, 1, 0);
     },
