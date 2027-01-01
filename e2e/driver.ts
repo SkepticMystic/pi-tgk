@@ -292,6 +292,8 @@ ${shell ? "PS1='$ ' exec bash --norc" : ""}
 
   /** Sends a prompt, which the model answers with these turns, one for each request pi makes. */
   async ask(prompt: string, ...turns: Turn[]): Promise<void> {
+    // pi would make a prompt part of a turn that is still going, and that turn would get the answers meant for this one.
+    await this.answered();
     this.model.turns.push(...turns);
     this.#asked += 1;
     await this.enter(prompt);
