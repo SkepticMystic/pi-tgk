@@ -202,8 +202,9 @@ async function load({
       !existsSync(log)
         ? []
         : readFileSync(log, "utf8")
-            .trim()
             .split("\n")
+            // What follows the last line break is empty, or a line that is still being written.
+            .slice(0, -1)
             .map((line) => JSON.parse(line)),
   };
 }
