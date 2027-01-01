@@ -147,6 +147,9 @@ async function load({
     written,
     entries,
     events,
+    /** What the model hears when the user sends a prompt. */
+    news: async (): Promise<string | undefined> =>
+      (await events.get("before_agent_start")!({ systemPromptOptions: {} }))?.message.content,
     show,
     draw,
     directory,
@@ -596,6 +599,53 @@ test("blocks left for approval are drawn once the user stops being asked", async
   await pi.show({ chart: {} });
   await until(() => pi.refreshes() === 1);
   assert.match(pi.reply(CHART), /\u{10EEEE}/u);
+});
+
+test("the model hears once of errors that came after its answer", async () => {
+  const pi = await load();
+  const args = { html: "<p>x</p>", title: "Form" };
+  const result = await pi.show(args);
+  assert.equal(await pi.news(), undefined);
+  pi.draw(result, args).handleMouse!(click);
+  const { component } = pi.overlay()!;
+  await until(() => component.render(100).at(-1)!.includes("Name?"));
+  component.handleInput!("\r");
+  component.handleInput!("x");
+  await until(() => component.render(100).at(-1)!.includes("trouble"));
+  const turn = (toolResults: unknown[]) =>
+    pi.events.get("turn_end")!({ outcome: "completed", toolResults, entries: ["before"] });
+  // The model has stopped, so there is nobody to tell until the next prompt.
+  assert.equal(turn([]), undefined);
+  const { entries } = turn([{}]);
+  assert.equal(entries[0], "before");
+  assert.match(
+    entries[1].content,
+    new RegExp(`HTML "Form" \\(view ${result.details.view}\\): late`),
+  );
+  assert.doesNotMatch(entries[1].content, /\x1b/);
+  assert.equal(entries[1].display, false);
+  component.handleInput!("x");
+  await until(() => pi.requests().filter(({ op }) => op === "key").length === 2);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await pi.news(), undefined, "the same error again is no news");
+});
+
+test("the model hears of charts in its replies that fail, but not of older ones or the user's own", async () => {
+  const pi = await load();
+  pi.reply("```tgk\n{oops\n```");
+  pi.reply("```tgk\n{oops\n```");
+  pi.reply("```tgk\n{older\n```", { messageId: "m1" });
+  pi.reply('```echarts\n{"title":{"text":"Speed"},"fake":"fatal"}\n```');
+  writeFileSync(join(pi.directory, "mine.html"), "x");
+  await pi.commands.get("tgk").handler("mine.html", pi.ctx);
+  let news = "";
+  await until(() => {
+    void pi.news().then((more) => (news += more ?? ""));
+    return news.includes("Speed");
+  });
+  assert.equal(news.match(/wasn't drawn: .*JSON/g)?.length, 1);
+  assert.match(news, /Chart "Speed" \(view r[0-9a-f]+\): bad +\[2Joption/);
+  assert.doesNotMatch(news, /mine/);
 });
 
 test("unsupported terminals say so and never receive graphics", async () => {

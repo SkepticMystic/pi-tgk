@@ -35,6 +35,7 @@ import {
   type Details,
   ERRORS_REPORTED,
   type Host,
+  lateErrors,
   needsApproval,
   pruneLooks,
   SHOW,
@@ -48,6 +49,7 @@ import { type View, Views } from "./views.ts";
 
 const ENTRY = "tgk-view";
 const CLOSED_ENTRY = "tgk-closed";
+const ERRORS_MESSAGE = "tgk-errors";
 const REPLY_GUIDELINE = `To put a chart in the middle of an explanation, write its ECharts option as JSON in an \`\`\`echarts code block, which the user sees drawn in place. Use ${SHOW} instead to get errors back or to change the chart later, and a \`\`\`json block when the user wants to read the option itself.`;
 // Pictures to send again when pi leaves its fullscreen mode and prints the transcript.
 const REPLAYED = 8;
@@ -340,6 +342,26 @@ export default function tgk(pi: ExtensionAPI): void {
     if (screen.canDraw && !needsApproval(host)) {
       systemPromptOptions.toolGuidelines?.[SHOW]?.push(REPLY_GUIDELINE);
     }
+    const content = lateErrors(host, replies.takeUndrawn());
+    return content === undefined
+      ? undefined
+      : { message: { customType: ERRORS_MESSAGE, content, display: false } };
+  });
+
+  pi.on("turn_end", ({ outcome, toolResults, entries }) => {
+    // Without tool calls the model is done, and hears of it with the next prompt instead.
+    if (outcome !== "completed" || toolResults.length === 0) {
+      return undefined;
+    }
+    const content = lateErrors(host, replies.takeUndrawn());
+    return content === undefined
+      ? undefined
+      : {
+          entries: [
+            ...entries,
+            { type: "custom_message", customType: ERRORS_MESSAGE, content, display: false },
+          ],
+        };
   });
 
   pi.on("context", async ({ messages }, ctx) => {

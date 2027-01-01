@@ -57,9 +57,9 @@ On pages, `Ctrl+C` copies the selected text (on macOS it returns, like `Esc`), `
 | `tgk_update` | Merge a chart option, append points, replace HTML, an SVG or an image, navigate or reload a page, or just look |
 | `tgk_close`  | Remove a view, or stop it and keep its last picture                                                            |
 
-The model can also write a chart straight into a reply, as an `echarts` code block holding the option. A `tgk` block takes the same JSON as `tgk_show`. These are drawn where live views work and nothing needs your approval; otherwise you see the block as written. Open them with the shortcut or `/tgk open`: pi doesn't pass on clicks inside a reply. You see any errors in them, but the model doesn't.
+The model can also write a chart straight into a reply, as an `echarts` code block holding the option. A `tgk` block takes the same JSON as `tgk_show`. These are drawn where live views work and nothing needs your approval; otherwise you see the block as written. Open them with the shortcut or `/tgk open`: pi doesn't pass on clicks inside a reply.
 
-Errors from the chart or page come back in the result. With `look: true` the model also gets a PNG, so it can check its own work. A bundled skill, `tgk-visualize`, has charting advice that loads only when it's needed.
+Errors from the chart or page come back in the result. Later ones, and those from blocks in a reply, reach the model with its next turn, in a message you don't see. They never start a turn by themselves. With `look: true` the model also gets a PNG, so it can check its own work. A bundled skill, `tgk-visualize`, has charting advice that loads only when it's needed.
 
 ## Requirements
 

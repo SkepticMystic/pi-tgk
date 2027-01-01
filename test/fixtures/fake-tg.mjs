@@ -118,6 +118,8 @@ createInterface({ input: process.stdin })
       frame(view, refused.get(view));
       refused.delete(view);
       say({ event: "settled", view });
+    } else if (op === "key" && request.key === "x") {
+      say({ event: "console", view, level: "error", text: "late \x1b[31mtrouble" });
     } else if (op === "activity" && request.activity === "focused") {
       say({
         event: "dialog",

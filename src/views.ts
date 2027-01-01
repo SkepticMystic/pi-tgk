@@ -112,6 +112,8 @@ export type View = Wanted & {
   fileVersion?: string;
   /** When a change to its file was first noticed, while that may still be going on. */
   changing?: number;
+  /** The errors the model has heard of. Undefined if the view isn't the model's, so it needn't hear of any. */
+  told?: Set<string>;
 };
 
 const RESIZE_MS = 250;
@@ -130,6 +132,8 @@ const MOVING_MS = 1000;
 /** How long after a change there can still be news of what was moving before. */
 const CHANGE_MS = 50;
 const MAX_ERRORS = 12;
+/** A view that keeps finding new ways to fail has made its point. */
+const MAX_TOLD = 20;
 /** Cards don't count further than this, so a page that fails on every frame doesn't keep redrawing them. */
 export const MAX_COUNTED = 99;
 const PNG_LIMIT = 2 * 1024 * 1024;
@@ -401,6 +405,7 @@ export class Views {
       caption: undefined,
     });
     view.usedAt = view.seenAt = Date.now();
+    view.told?.clear();
     this.#open(view, this.#asked(view));
   }
 
@@ -476,12 +481,21 @@ export class Views {
     if (!view.follows || view.spec !== spec) {
       return false;
     }
+    view.told?.clear();
     if (!view.open) {
       // Otherwise it would be the first to stop again.
       view.usedAt = Date.now();
     }
     this.#open(view, this.#asked(view));
     return true;
+  }
+
+  /** Counts something that went wrong in a view, and returns whether its card has to say so. */
+  #problem(view: View, message: string): boolean {
+    view.errorCount += 1;
+    view.problems += 1;
+    view.errors = [...view.errors, message.slice(0, 2000)].slice(-MAX_ERRORS);
+    return view.place === "full" || view.problems <= MAX_COUNTED + 1;
   }
 
   /** Passes on something the user or the model did. */
@@ -516,6 +530,7 @@ export class Views {
     view.updates.push(update);
     view.progress.updated = true;
     view.problems = 0;
+    view.told?.clear();
     this.input(view, { op: "update", update });
   }
 
@@ -552,6 +567,7 @@ export class Views {
     }
     view.status = "failed";
     view.failure = error.message;
+    this.#problem(view, error.message);
     this.#changed(view);
   }
 
@@ -967,6 +983,7 @@ export class Views {
       case "page":
         if (event.loading === true && !view.page.loading) {
           view.problems = 0;
+          view.told?.clear();
         } else if (event.loading === false) {
           this.#arrived(view, "loaded");
           if (view.ready) {
@@ -990,13 +1007,8 @@ export class Views {
         view.hover = text(event.text);
         break;
       case "console":
-        if (event.level === "error") {
-          view.errorCount += 1;
-          view.problems += 1;
-          view.errors = [...view.errors, String(event.text).slice(0, 2000)].slice(-MAX_ERRORS);
-          if (view.place === "full" || view.problems <= MAX_COUNTED + 1) {
-            break;
-          }
+        if (event.level === "error" && this.#problem(view, String(event.text))) {
+          break;
         }
         return;
       case "dialog":
@@ -1021,6 +1033,7 @@ export class Views {
       case "error":
         if (event.fatal === true) {
           view.failure = String(event.message);
+          this.#problem(view, view.failure);
           view.status = "failed";
           view.open = false;
           // The renderer keeps a failed view's browser running until told otherwise.
@@ -1167,6 +1180,25 @@ function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pr
 export function errorsSince(view: View, count: number): string[] {
   const fresh = view.errorCount - count;
   return fresh > 0 ? view.errors.slice(-fresh) : [];
+}
+
+/** The errors in what a view shows now that the model hasn't heard of. From here on, it has. */
+export function untold(view: View): string[] {
+  const { told, problems, errors } = view;
+  if (told === undefined || problems === 0 || told.size >= MAX_TOLD) {
+    return [];
+  }
+  const fresh = [...new Set(errors.slice(-problems))].filter((error) => !told.has(error));
+  tell(view);
+  return fresh;
+}
+
+/** Notes that the model hears of every error so far. */
+export function tell(view: View): void {
+  view.told ??= new Set();
+  for (const error of view.errors) {
+    view.told.add(error);
+  }
 }
 
 function wake(view: View): void {

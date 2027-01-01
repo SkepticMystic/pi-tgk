@@ -44,7 +44,7 @@ An ` ```echarts ` code block holding an option is drawn in place, between your p
 
 - Use them only if the rules in your instructions mention ` ```echarts ` blocks. Otherwise the user sees the source.
 - Start the block at the left margin, not inside a list or quote.
-- You get no errors, picture or view id back. For anything complex, live or worth checking, call `tgk_show`.
+- You get no picture or view id back, and hear of errors only with your next turn. For anything complex, live or worth checking, call `tgk_show`.
 
 ## Web pages
 

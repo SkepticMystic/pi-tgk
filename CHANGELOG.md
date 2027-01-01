@@ -5,6 +5,7 @@
 - Images, SVGs and local pages show their file again when it changes. If several views show the same file, only the newest follows it.
 - The model can replace HTML, an SVG or an image in place, instead of adding another view for each draft. If the new one can't be shown, the old one comes back.
 - The model can look at a view without changing it.
+- The model hears of errors that come after its answer, such as one in a tooltip or after an edit, and of charts in its replies that couldn't be drawn. It hears of them with its next turn, so they never start one.
 - The first picture of a session comes sooner: the renderer starts while the model is still writing its call.
 - In pi's regular mode, moving the mouse over a full-screen view no longer makes pi draw the whole transcript for every movement.
 - On Linux, the renderer gives memory back after views freeze instead of holding on to it.

@@ -38,6 +38,8 @@ export class Replies {
   #refreshing = false;
   /** Whether a block was left as it is because it couldn't be drawn, or needed approval. */
   #missed = false;
+  /** What was wrong with each block that couldn't be drawn, until the model has been told. */
+  readonly #undrawn = new Map<string, string | undefined>();
 
   constructor(options: RepliesOptions) {
     this.#options = options;
@@ -98,7 +100,12 @@ export class Replies {
     try {
       wanted = wantedFrom(inputFrom(language, token.text), this.#options.cwd());
     } catch (error) {
-      return problem(token, (error as Error).message, theme);
+      const { message } = error as Error;
+      // The model knows about those from an earlier session, which have an id.
+      if (context.messageId === undefined && !this.#undrawn.has(token.raw)) {
+        this.#undrawn.set(token.raw, message);
+      }
+      return problem(token, message, theme);
     }
     const { views } = this.#options.host;
     if (needsApproval(this.#options.host, wanted.spec.url)) {
@@ -115,12 +122,25 @@ export class Replies {
     // Only messages from an earlier session, or drawn again from the saved one, have an id.
     if (context.messageId === undefined && view.status === "asleep") {
       views.expect(view);
+      // The model gets no answer about this one, so it has yet to hear of any error.
+      view.told = new Set();
       void this.#run(view);
     }
     views.ensureDrawn(view);
     const text = this.#draw(view, width, theme);
     this.#drawn.set(view, { text, width });
     return view.failure === undefined ? text : problem(token, view.failure, theme);
+  }
+
+  /** What was wrong with blocks that couldn't be drawn, each only once. */
+  takeUndrawn(): string[] {
+    const news = [...this.#undrawn].filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    );
+    for (const [block] of news) {
+      this.#undrawn.set(block, undefined);
+    }
+    return news.map(([, why]) => why);
   }
 
   async #run(view: View): Promise<void> {

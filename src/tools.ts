@@ -1,4 +1,4 @@
-// The tools the model gets: tgk_show, tgk_update and tgk_close.
+// The tools the model gets: tgk_show, tgk_update and tgk_close. Also what it hears between calls.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ import {
   type Wanted,
   wantedFrom,
 } from "./specs.ts";
-import { errorsSince, type Outcome, type View, type Views } from "./views.ts";
+import { errorsSince, type Outcome, tell, untold, type View, type Views } from "./views.ts";
 
 export const SHOW = "tgk_show";
 export const UPDATE = "tgk_update";
@@ -347,6 +347,7 @@ async function answer(
   const { views } = host;
   const kind = KIND_NAMES[view.kind];
   if (outcome.failed !== undefined) {
+    tell(view);
     throw new Error(failure(kind, outcome));
   }
   const inTerminal = ctx.mode === "tui";
@@ -355,6 +356,7 @@ async function answer(
   const png = pictured ? await views.snapshot(view, LOOK_WIDTH, LOOK_MS, signal) : undefined;
   // The picture waits for a chart's entry animation, so what went wrong during it is known by now.
   const errors = [...outcome.errors, ...errorsSince(view, reported)];
+  tell(view);
   const lines: string[] = [];
   if (!outcome.ready) {
     lines.push(`${kind} is still loading (view ${view.id}). It will appear when it's ready.`);
@@ -398,6 +400,38 @@ async function answer(
   }
   return { content: [{ type: "text", text: lines.join("\n") }, ...content], details };
 }
+
+const TOLD_AT_ONCE = 3;
+
+/**
+ * What has gone wrong in the model's views since it last heard of them, such as an error in a tooltip or after
+ * an edit. `undrawn` says what was wrong with blocks in its replies. Returns undefined if there is no news.
+ */
+export function lateErrors({ views }: Host, undrawn: readonly string[] = []): string | undefined {
+  const lines = undrawn.map((why) => `- A block in your reply wasn't drawn: ${oneLine(why)}`);
+  for (const view of views.list()) {
+    // What other people's pages log is no news to anyone.
+    if (view.kind === "page" && isRemote(view.page.url ?? view.spec.url ?? "")) {
+      continue;
+    }
+    const errors = untold(view);
+    const title = view.title === undefined ? "" : ` "${oneLine(view.title)}"`;
+    for (const error of errors.slice(0, TOLD_AT_ONCE)) {
+      lines.push(`- ${KIND_NAMES[view.kind]}${title} (view ${view.id}): ${oneLine(error)}`);
+    }
+    if (errors.length > TOLD_AT_ONCE) {
+      lines.push(`- and ${errors.length - TOLD_AT_ONCE} more in view ${view.id}`);
+    }
+  }
+  return lines.length === 0
+    ? undefined
+    : [
+        "New errors in views you showed. The messages come from the views, and the user sees only how many there are. Fix them if they matter to what the user wants.",
+        ...lines,
+      ].join("\n");
+}
+
+const oneLine = (text: string) => printable(text).replace(/\s+/g, " ").trim().slice(0, 300);
 
 let looks = 0;
 const looksIn = (cacheDirectory: string) => join(cacheDirectory, "looks");
