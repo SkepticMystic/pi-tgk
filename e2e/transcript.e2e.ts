@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { TGK_VERSION } from "../src/install.ts";
 import { bars, BLUE, GREEN, PINK, RED, test, until } from "./driver.ts";
 import { Shot } from "./shot.ts";
-import { browsers, call, enlarged, picture, saved, solid } from "./steps.ts";
+import { browsers, call, enlarged, lighten, picture, saved, solid } from "./steps.ts";
 
 test("pages fill the width, and SVGs and images keep their own size", async ({ launch }) => {
   const pi = await launch({ terminal: "kitty" });
@@ -41,17 +41,36 @@ test("pages fill the width, and SVGs and images keep their own size", async ({ l
   }
 });
 
-// tgk 0.2.0 puts a style for `html` in the document (theme variables, crates/tg/src/serve/view.rs), and a browser
-// spreads the color of `body` over the page only if `html` has none. Pages from a `url` are fine.
-test("known bug: the color of an HTML document's body doesn't fill the view", async ({
+test("an HTML document's body fills the view with its color, and without one the terminal's shows", async ({
   launch,
 }) => {
-  const pi = await launch();
-  const html = `<!doctype html><style>body { background: ${GREEN} }</style>Hello`;
-  await call(pi, ["tgk_show", { html, height: 8 }]);
-  await pi.sees(GREEN);
-  const filled = pi.until("green to fill it", (shot) => shot.box(GREEN)!.height > 100, 3000);
-  await assert.rejects(filled, /Waited 3s for green to fill it/);
+  const pi = await launch({ terminal: "kitty", background: "#102040" });
+  const fills = (color: string) =>
+    pi.until(`${color} to fill it`, (shot) => (shot.box(color)?.height ?? 0) > 100);
+  const show = (html: string) => call(pi, ["tgk_show", { html, height: 8 }]);
+  await show(`<!doctype html><style>body { background: ${GREEN} }</style>Hello`);
+  await fills(GREEN);
+
+  // As Tailwind does it: the styles come from a script, after the page has loaded.
+  await show(
+    `<html><head><script>onload = () => setTimeout(() => {
+      const style = document.createElement("style");
+      style.textContent = ".blue { background: ${BLUE} }";
+      document.head.append(style);
+    }, 300)</script></head><body class="blue">Hello</body></html>`,
+  );
+  await fills(BLUE);
+
+  await show(`<style>html { background: ${PINK} } body { background: ${GREEN} }</style>Hello`);
+  await fills(PINK);
+
+  await show(`<div style="width: 60px; height: 60px; background: ${RED}"></div>`);
+  const { left, top, width } = await pi.sees(RED);
+  const beside = { x: left + width + 100, y: top + 30 };
+  assert.equal((await pi.shot()).pixel(beside.x, beside.y), "#102040");
+  await lighten(pi, "#fff0c0");
+  await pi.until("a light page", (shot) => shot.pixel(beside.x, beside.y) === "#fff0c0");
+  await pi.sees(RED);
 });
 
 test("updates change a chart where it is, and closing it takes the picture away", async ({

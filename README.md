@@ -65,15 +65,16 @@ Errors from the chart or page come back in the result. Later ones, and those fro
 
 - **pi** 1.12 or later. Older versions haven't been tested.
 - **macOS** 15 or later on Apple silicon, or **Linux** on x86-64 with glibc 2.39 or later. On anything else, [build `tg` from source](https://github.com/terminal-graphics/tgk#building-from-source) and set `tgPath`.
+- On Linux, some system libraries that desktops usually have and servers don't. On Debian and Ubuntu: `sudo apt install libatomic1 libdrm2 libpipewire-0.3-0t64 libpulse0 libvulkan1`.
 - **A terminal that draws Kitty graphics with Unicode placeholders**: Ghostty, kitty, iTerm2, Rex, cmux or Herdr.
 
-Only Ghostty 1.3 on Linux has been tested with pi-tgk so far. The others are [supported by tgk itself](https://github.com/terminal-graphics/tgk/blob/main/docs/compatibility.md); reports are welcome.
+Ghostty and kitty are tested with pi-tgk, on Linux. The others are [supported by tgk itself](https://github.com/terminal-graphics/tgk/blob/main/docs/compatibility.md); reports are welcome.
 
 **Other terminals** get a still picture if pi can show images there, and otherwise just the model's text.
 
 **SSH** works, with frames sent as PNGs at whatever rate the connection allows.
 
-**tmux** needs `set -g allow-passthrough all` and 24-bit color. Versions without `all` can use `on`, but then lose pictures drawn while pi's window is hidden. It hasn't been tested yet.
+**tmux** needs `set -g allow-passthrough all` and 24-bit color. Versions without `all` can use `on`, but then lose pictures drawn while pi's window is hidden.
 
 ## Settings
 
@@ -110,6 +111,7 @@ Start with `/tgk status`.
 
 - **"no live views"**: the line says why. For a terminal that isn't recognized, try `"graphics": "on"`.
 - **Blank boxes**: the terminal accepted the graphics but doesn't draw placeholders. Set `"graphics": "off"`.
+- **"exited before completing startup"**: on Linux, a [system library](#requirements) is probably missing.
 - **The download fails**: allow `github.com` and `release-assets.githubusercontent.com`, or install tgk yourself.
 - **"click to load"**: the view is from an earlier session. Opening it runs it again. Changes made with `tgk_update` aren't replayed, so a view goes back to what it first showed.
 

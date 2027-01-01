@@ -11,7 +11,7 @@ import { type Cells, MAX_CELLS } from "./kitty.ts";
 
 export type ViewKind = "chart" | "page" | "html" | "svg" | "image";
 
-/** Exactly one of chart, url, html, svg or image. Sent to the renderer as is, except for charts: see `withClicks`. */
+/** Exactly one of chart, url, html, svg or image. `withClicks` and `withBodyColor` say what the renderer gets instead. */
 export type Spec = {
   chart?: Record<string, unknown> | string;
   feed?: string;
@@ -52,6 +52,42 @@ export function withClicks(spec: Spec): Spec {
       ? chart
       : `option = JSON.parse(${JSON.stringify(JSON.stringify(chart))});`;
   return { ...spec, chart: `${source}\n;${REPORT_CLICKS}` };
+}
+
+// A browser spreads the color of `body` over the page only if the root element has none, and the renderer gives it the
+// terminal's. This takes that away while `body` has one, also if that comes later, from a script or another class.
+// The rule is as weak as the renderer's own, which comes before it, so a color that the document gives its root stays.
+const BODY_COLOR = `<style>:where(:root) { background: none }</style><script>{
+  const style = document.currentScript.previousElementSibling;
+  style.disabled = true;
+  const check = () => {
+    const { backgroundColor, backgroundImage } = getComputedStyle(document.body);
+    style.disabled = backgroundColor === "rgba(0, 0, 0, 0)" && backgroundImage === "none";
+  };
+  addEventListener("load", check);
+  addEventListener("DOMContentLoaded", () => {
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.head, { childList: true, characterData: true, subtree: true });
+    observer.observe(document.body, { attributes: true });
+    observer.observe(document.documentElement, { attributes: true });
+  });
+}</script>`;
+
+/** Lets the color of an HTML document's body fill the view, as in any browser. */
+export function withBodyColor(spec: Spec): Spec {
+  const { html } = spec;
+  if (html === undefined) {
+    return spec;
+  }
+  // Where the renderer looks for the head, and what it makes of a document without one.
+  const start = /<head>/i.exec(html) ?? /<html[^>]*>/i.exec(html);
+  if (start === null) {
+    const head = `<head><meta charset="utf-8">${BODY_COLOR}</head>`;
+    return { ...spec, html: `<!doctype html><html>${head}<body>${html}</body></html>` };
+  }
+  const at = start.index + start[0].length;
+  return { ...spec, html: html.slice(0, at) + BODY_COLOR + html.slice(at) };
 }
 
 const SOURCES = ["chart", "url", "html", "svg", "image"] as const;

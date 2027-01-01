@@ -13,6 +13,11 @@
 - Fixed: changing a chart that never stops moving still took 8 seconds while it was out of sight.
 - Fixed: questions from other extensions were hidden behind a full-screen view but still got the keys. The view now closes when one appears, and keys pressed in the first second don't answer it.
 - Fixed: when the terminal couldn't keep up, pictures piled up in shared memory, and pi could hang. The next one now waits until the terminal has read the one before. Closing the window no longer leaves any behind, either.
+- Fixed: in tmux, full-screen charts had no tooltips until you clicked.
+- Fixed: the color of an HTML document's `body` covered only its text instead of the whole view.
+- Fixed: two quick zoom presses could count as one.
+- Fixed: without the browser engine, `/tgk status` said that images still work. They don't.
+- The README lists the system libraries that the renderer needs on Linux.
 - The first picture of a session comes sooner: the renderer starts while the model is still writing its call.
 - In pi's regular mode, moving the mouse over a full-screen view no longer makes pi draw the whole transcript for every movement.
 - On Linux, the renderer gives memory back after views freeze instead of holding on to it.

@@ -385,7 +385,9 @@ async function answer(
     lines.push(`${ERRORS_REPORTED} while rendering:`, ...errors.map((error) => `- ${error}`));
   }
   if (views.engineProblem !== undefined) {
-    lines.push(`The browser engine isn't available, so only images work: ${views.engineProblem}`);
+    lines.push(
+      `The browser engine isn't available, so nothing can be shown: ${views.engineProblem}`,
+    );
   }
   const details: Details = { view: view.id, cells: view.cells.inline };
   const content: Result["content"] = [];

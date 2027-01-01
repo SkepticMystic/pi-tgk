@@ -31,6 +31,12 @@ export async function shownView(pi: Session): Promise<string> {
 export const solid = (color: string, more = "") =>
   `<!doctype html><style>html { background: ${color} }</style>${more}`;
 
+/** Gives kitty a light theme. */
+export async function lighten(pi: Session, background: string): Promise<void> {
+  const colors = [`background=${background}`, "foreground=#202020"];
+  await exec("kitten", ["@", "--to", `unix:${join(pi.home, "kitty")}`, "set-colors", ...colors]);
+}
+
 /** Makes a picture of one color in the project folder. */
 export async function picture(pi: Session, name: string, size: string, color: string) {
   await exec("convert", ["-size", size, `xc:${color}`, join(pi.work, name)]);

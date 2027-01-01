@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { describe } from "vite-plus/test";
 import { bars, BLUE, CYAN, GREEN, type Options, RED, test, until } from "./driver.ts";
 import { enlarged, solid } from "./steps.ts";
+
+const exec = promisify(execFile);
 
 /** `says` is what `/tgk status` has to say about the terminal, where the test can read it. */
 const setups: Array<{ name: string; options: Options; says?: string }> = [
@@ -16,6 +20,17 @@ const setups: Array<{ name: string; options: Options; says?: string }> = [
     name: "kitty, regular mode",
     options: { terminal: "kitty", mode: "regular" },
     says: "kitty, live views over shared memory (local terminal)",
+  },
+  {
+    name: "tmux in kitty",
+    options: { terminal: "kitty", via: "tmux", tmux: "set -g mouse on" },
+    says: "kitty in tmux, live views over inline PNG (inline pixels)",
+  },
+  // Without its own mouse support, tmux still passes on what pi asks for.
+  {
+    name: "tmux in Ghostty",
+    options: { terminal: "ghostty", via: "tmux", tmux: "set -g mouse off" },
+    says: "Ghostty in tmux, live views over inline PNG (inline pixels)",
   },
   {
     name: "tmux in kitty, regular mode",
@@ -78,7 +93,6 @@ describe.for(setups)("$name", ({ options, says }) => {
   });
 });
 
-// Without its own mouse support, tmux still passes on what pi asks for.
 describe.for<Options>([
   { terminal: "kitty", tmux: "set -g mouse on" },
   { terminal: "ghostty", tmux: "set -g mouse off" },
@@ -116,20 +130,25 @@ describe.for<Options>([
     await pi.sees(BLUE);
     await pi.key("Escape");
     await pi.until("the transcript", (shot) => shot.box(BLUE)?.height === inline.height);
+    // pi is told of movements only while a button is down again, as it asked for.
+    const mouse = () => pi.tmux("display-message", "-p", "#{mouse_button_flag}#{mouse_all_flag}");
+    assert.equal(await mouse(), "10");
   });
 
-  // pi-tui asks tmux to report the mouse only while a button is down (tui-alt-screen.js, "Multiplexers can lag"),
-  // and src/fullscreen.ts asks for every movement only in regular mode.
-  test("known bug: a full-screen chart has no tooltips until it's clicked", async ({ launch }) => {
-    const pi = await launch(options);
+  test("tmux has its mouse back when pi is terminated with a chart full screen", async ({
+    launch,
+  }) => {
+    const pi = await launch({ ...options, shell: true });
     await pi.ask("chart it", { tools: [["tgk_show", { chart }]] });
     const inline = await pi.sees(RED);
     await pi.key("ctrl+alt+g");
-    const full = await enlarged(pi, RED, inline);
-    const bar = { x: full.left + full.width - 20, y: full.y };
-    await pi.move(bar);
-    await assert.rejects(pi.sees(CYAN, { timeout: 3000 }), new RegExp(`Waited 3s for ${CYAN}`));
-    await pi.click(bar);
-    await pi.sees(CYAN);
+    await enlarged(pi, RED, inline);
+    const mouse = () => pi.tmux("display-message", "-p", "#{mouse_any_flag}");
+    assert.equal(await mouse(), "1");
+    const [renderer] = await pi.renderers();
+    const { stdout: parent } = await exec("ps", ["-o", "ppid=", "-p", String(renderer)]);
+    process.kill(Number(parent), "SIGTERM");
+    await pi.ended();
+    assert.equal(await mouse(), "0");
   });
 });

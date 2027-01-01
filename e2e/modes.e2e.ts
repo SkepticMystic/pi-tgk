@@ -296,8 +296,8 @@ test("without the browser engine, the model and /tgk status say what is missing"
   await user.ended();
 });
 
-// tgk 0.2.0 decodes images in the browser engine too, so they don't work either.
-test("known bug: without the browser engine, /tgk status says that images still work", async ({
+// tgk decodes images in the browser engine too.
+test("without the browser engine, not even images can be shown, and /tgk status says so", async ({
   user,
 }) => {
   user.model.turns.push({ tools: [["tgk_show", { image: join(REPO, "docs/inline.png") }]] });
@@ -308,7 +308,7 @@ test("known bug: without the browser engine, /tgk status says that images still 
     /^Couldn't show the Image: there is no Ladybird host at \/nonexistent/,
   );
   user.prompt("/tgk status");
-  await user.asked("notify", /^Browser engine: unavailable, so only images work\./m);
+  await user.asked("notify", /^Browser engine: unavailable, so nothing can be shown\./m);
   await user.ended();
 });
 

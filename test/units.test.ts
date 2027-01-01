@@ -19,6 +19,7 @@ import {
   rejectFunctionText,
   wantedFrom,
   wantedFromArgument,
+  withBodyColor,
   withClicks,
 } from "../src/specs.ts";
 
@@ -320,6 +321,24 @@ test("loopback addresses are local and lookalikes are not", () => {
   }
 });
 
+test("what lets a body's color fill the view goes first in the head, wherever that is", () => {
+  const sent = (html: string) =>
+    withBodyColor({ html }).html!.replace(/<style>:where.*?<\/script>/s, "[added]");
+  assert.equal(
+    sent("<!doctype html><HTML lang=en><Head><title>x</title></head>"),
+    "<!doctype html><HTML lang=en><Head>[added]<title>x</title></head>",
+  );
+  assert.equal(
+    sent('<html lang="en"><body>x</body></html>'),
+    '<html lang="en">[added]<body>x</body></html>',
+  );
+  assert.equal(
+    sent("<p>x</p>"),
+    '<!doctype html><html><head><meta charset="utf-8">[added]</head><body><p>x</p></body></html>',
+  );
+  assert.deepEqual(withBodyColor({ svg: "<svg/>" }), { svg: "<svg/>" });
+});
+
 test("charts reach the renderer as JavaScript that says what was clicked", () => {
   const handlers = new Map<string, (event: object) => void>();
   const said: string[] = [];
@@ -468,6 +487,34 @@ test("full screen says when something else gets the keys, unless they come strai
   component.focused = false;
   await Promise.resolve();
   assert.equal(interrupted(), 1);
+});
+
+test("quick zoom presses add up, although the page reports them later", () => {
+  const { component, sent, view, footer } = fullScreen({ kind: "html", page: { zoom: 1 } });
+  const levels = () => sent.filter(({ op }) => op === "zoom").map(({ level }) => level);
+  component.handleInput("\x1f");
+  component.handleInput("\x1f");
+  assert.deepEqual(levels(), [0.9, 0.8]);
+  view.page.zoom = 0.9;
+  footer();
+  component.handleInput("\x1f");
+  assert.deepEqual(levels(), [0.9, 0.8, 0.75]);
+  view.page.zoom = 0.75;
+  footer();
+  // Another page can have a level of its own.
+  view.page.zoom = 1;
+  footer();
+  component.handleInput("\x1f");
+  assert.equal(levels().at(-1), 0.9);
+});
+
+test("in tmux, full screen asks for every mouse movement, and gives that up afterwards", () => {
+  const graphics = { mode: "png", tmux: true, terminal: "kitty in tmux", reason: "" };
+  const { component, written } = fullScreen({}, { graphics });
+  assert.deepEqual(written, ["\x1b[?1003h"]);
+  component.dispose();
+  assert.deepEqual(written, ["\x1b[?1003h", "\x1b[?1003l\x1b[?1002h"]);
+  assert.deepEqual(fullScreen({}).written, []);
 });
 
 test("a frame in shared memory waits until the terminal has read the one before", async () => {

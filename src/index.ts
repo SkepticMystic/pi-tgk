@@ -516,7 +516,7 @@ export default function tgk(pi: ExtensionAPI): void {
       `Renderer: ${renderer}`,
       ...(views.engineProblem === undefined
         ? []
-        : [`Browser engine: unavailable, so only images work. ${views.engineProblem}`]),
+        : [`Browser engine: unavailable, so nothing can be shown. ${views.engineProblem}`]),
       `Terminal: ${terminal}, ${draws}`,
       `Views: ${all.length}, ${all.filter((view) => view.open).length} live`,
       `Settings: ${configPath(getAgentDir())}`,

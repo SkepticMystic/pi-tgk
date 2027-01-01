@@ -1,16 +1,13 @@
 // What happens to views over time: when they're out of sight, out of use, or from an earlier session.
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import { bars, BLUE, GREEN, PINK, RED, type Session, test, until } from "./driver.ts";
 import { Shot } from "./shot.ts";
-import { browsers, call, enlarged, saved, solid } from "./steps.ts";
+import { browsers, call, enlarged, lighten, saved, solid } from "./steps.ts";
 
-const exec = promisify(execFile);
 /** Enough to push everything before it off the screen. */
 const LONG = Array.from({ length: 40 }, (_, index) => `Line ${index}.`).join("\n\n");
 const MIDDLE = { x: 640, y: 300 };
@@ -203,8 +200,7 @@ test("charts follow the terminal from dark to light", async ({ launch }) => {
   // Next to the bar, where the chart shows its background.
   const beside = { x: bar.left - 20, y: bar.top + 20 };
   assert.equal((await pi.shot()).pixel(beside.x, beside.y), "#102040");
-  // prettier-ignore
-  await exec("kitten", ["@", "--to", `unix:${join(pi.home, "kitty")}`, "set-colors", "background=#fff0c0", "foreground=#202020"]);
+  await lighten(pi, "#fff0c0");
   await pi.until("a light chart", (shot) => shot.pixel(beside.x, beside.y) === "#fff0c0");
   await pi.sees(RED);
 });

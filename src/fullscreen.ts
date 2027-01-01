@@ -23,6 +23,10 @@ const SGR_MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/;
 // In regular mode pi leaves the mouse to the terminal, so ask for it while the view is open.
 const MOUSE_ON = "\x1b[?1000h\x1b[?1003h\x1b[?1006h";
 const MOUSE_OFF = "\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1000l";
+// In fullscreen mode, pi asks tmux for movements only while a button is down, because tmux can lag when it passes on
+// all of them. A view needs them for its tooltips.
+const MOVES_ON = "\x1b[?1003h";
+const MOVES_OFF = "\x1b[?1003l\x1b[?1002h";
 // Reports the mouse in pixels instead of cells. A terminal without it would go on sending cells, and iTerm2
 // sends points, so use it only where it's known to work.
 const MOUSE_PIXELS = "\x1b[?1016h";
@@ -49,6 +53,7 @@ export class FullScreen implements Component {
   readonly #question: () => string | undefined;
   readonly #browse: (url: string) => Promise<string>;
   readonly #ownsMouse: boolean;
+  readonly #asksForMoves: boolean;
   #ignoreMouse: (() => void) | undefined;
   /** Whether the terminal reports the mouse in pixels. */
   readonly #pixels: boolean;
@@ -59,6 +64,8 @@ export class FullScreen implements Component {
   /** The result of the last button, until the user does something else. */
   #notice: string | undefined;
   #choice = 0;
+  /** The zoom level asked for, until the page reports it. */
+  #zoomingTo: number | undefined;
   /** The menu that `#choice` belongs to. */
   #menu: View["menu"];
   /** The picture and the space around it, kept because pi renders far more often than they change. */
@@ -93,6 +100,10 @@ export class FullScreen implements Component {
     this.#question = options.question;
     this.#browse = options.browse;
     this.#ownsMouse = options.screen.tui?.mode === "regular";
+    this.#asksForMoves = !this.#ownsMouse && options.screen.graphics.tmux;
+    if (this.#asksForMoves) {
+      this.#screen.write(MOVES_ON);
+    }
     this.#pixels = this.#ownsMouse && reportsPixels(options.screen);
     if (this.#ownsMouse) {
       // Before it gets to handleInput(): pi draws everything again after that, and few movements change anything.
@@ -133,6 +144,9 @@ export class FullScreen implements Component {
       this.#restoreMouse();
       process.off("exit", this.#restoreMouse);
       this.#ignoreMouse?.();
+    }
+    if (this.#asksForMoves) {
+      this.#screen.write(MOVES_OFF);
     }
     this.#views.closeFull(this.#view);
   }
@@ -196,6 +210,9 @@ export class FullScreen implements Component {
       );
     }
     const { back, forward, loading, zoom = 1, url } = view.page;
+    if (Math.abs(zoom - (this.#zoomingTo ?? 0)) < 0.001) {
+      this.#zoomingTo = undefined;
+    }
     const before: Button[] = [
       { label: "‹ back", color: back ? undefined : "dim", press: () => this.#history(-1) },
       { label: "forward ›", color: forward ? undefined : "dim", press: () => this.#history(1) },
@@ -391,10 +408,11 @@ export class FullScreen implements Component {
   }
 
   #zoom(step: number): void {
-    const now = this.#view.page.zoom ?? 1;
+    const now = this.#zoomingTo ?? this.#view.page.zoom ?? 1;
     const at = ZOOMS.findIndex((level) => level >= now - 0.001);
     const last = ZOOMS.length - 1;
     const level = step === 0 ? 1 : ZOOMS[clamp((at < 0 ? last : at) + step, 0, last)];
+    this.#zoomingTo = level;
     this.#views.input(this.#view, { op: "zoom", level });
   }
 

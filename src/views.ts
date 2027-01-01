@@ -21,6 +21,7 @@ import {
   keepsOwnSize,
   type Spec,
   type Wanted,
+  withBodyColor,
   withClicks,
 } from "./specs.ts";
 
@@ -185,7 +186,7 @@ export class Views {
   #tracker: NodeJS.Timeout | undefined;
   #follower: NodeJS.Timeout | undefined;
   #cell = { width: 16, height: 34 };
-  /** Why the browser engine is unavailable, which leaves only images to show. Undefined when nothing is wrong. */
+  /** Why the browser engine is unavailable, without which nothing can be shown. Undefined when nothing is wrong. */
   engineProblem: string | undefined;
   /** Called when something about a view may look different. */
   onChange: (view: View) => void = () => {};
@@ -377,7 +378,7 @@ export class Views {
     this.renderer.send({
       op: "open",
       view: view.id,
-      spec: withClicks(view.spec),
+      spec: withBodyColor(withClicks(view.spec)),
       ...cells,
       activity: view.activity,
     });
