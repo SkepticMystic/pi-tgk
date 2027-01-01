@@ -216,6 +216,7 @@ export default function tgk(pi: ExtensionAPI): void {
     description:
       "Show a live, interactive chart, web page, HTML document, SVG, or image in the user's terminal. Pass exactly one of chart, url, html, svg, or image. " +
       "Charts are themed to match the terminal, so leave backgroundColor unset; give them a title, tooltip, and labeled axes, and put legends at the bottom. " +
+      "A view of a local page or image shows the file again when it changes. " +
       "Returns a view id for tgk_update, plus any errors from the chart or page.",
     promptSnippet: "Show a live chart, web page, HTML, SVG, or image in the terminal",
     promptGuidelines: [

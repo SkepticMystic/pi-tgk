@@ -49,12 +49,13 @@ An ` ```echarts ` code block holding an option is drawn in place, between your p
 ## Web pages
 
 - Show a dev server once. Hot reload keeps the view current while you edit.
-- After an edit, `tgk_update` with `reload: true` and `look: true` lets you check the result.
+- A local HTML file reloads by itself when it changes, but not when its CSS or scripts do.
+- After an edit, `tgk_update` with `look: true` lets you check the result. Add `reload: true` if the page doesn't reload by itself.
 - An address that can't be reached still renders, as an error page. Check the page title in the result.
 
 ## Drafts
 
-To revise HTML, an SVG or an image you've shown, pass the new one to `tgk_update` as `html`, `svg` or `image`. It takes the place of the old one.
+To revise HTML, an SVG or an image you've shown, pass the new one to `tgk_update` as `html`, `svg` or `image`. It takes the place of the old one. If the view shows a file, just edit the file.
 
 ## HTML
 

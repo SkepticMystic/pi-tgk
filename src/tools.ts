@@ -237,12 +237,16 @@ export async function update(
     if (url !== undefined) {
       views.navigate(view, url);
     } else if (input.reload === true) {
-      views.input(view, { op: "reload" });
+      views.reload(view);
     }
   };
   return views.using(view, async () => {
     await views.run(view, signal);
     await views.settle(view, signal);
+    if (!page && (await views.refresh(view))) {
+      // The model may have changed the file just now, and means to see that.
+      await views.settle(view, signal);
+    }
     if (signal?.aborted) {
       throw new Error("Cancelled.");
     }

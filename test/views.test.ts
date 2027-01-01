@@ -862,6 +862,19 @@ test("a chart isn't frozen halfway through its entry animation", async () => {
   assert.deepEqual(live(), [false, true]);
 });
 
+/** A directory for files that views show, and a context to show them from. */
+const workspace = () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-tgk-cwd-"));
+  cleanups.push(async () => rmSync(cwd, { recursive: true, force: true }));
+  return {
+    write: (name: string, text: string) => writeFileSync(join(cwd, name), text),
+    remove: (name: string) => rmSync(join(cwd, name)),
+    ctx: { cwd, mode: "tui", hasUI: true } as never,
+  };
+};
+/** Long enough after any change for the file to have been left alone. */
+const later = () => Date.now() + 1000;
+
 test("the model can look at a view without changing it", async () => {
   const { host, requests } = setup();
   const { details } = await show(host, { chart: {} }, undefined, undefined, tuiContext);
@@ -901,4 +914,87 @@ test("other content takes a view's place, and what was there comes back if it fa
   await views.run(view);
   await until(() => opened().length === 6);
   assert.equal(opened().at(-1), "html");
+});
+
+test("a view shows its file again when that changes, but not if it's gone", async () => {
+  const { views, host, requests } = setup();
+  const { write, remove, ctx } = workspace();
+  const opened = () => requests().filter(({ op }) => op === "open").length;
+  write("plot.png", "1");
+  const { details } = await show(host, { image: "plot.png" }, undefined, undefined, ctx);
+  const view = views.get(details.view!)!;
+  await views.followFiles(later());
+  write("plot.png", "two");
+  // Somebody may still be writing it.
+  await views.followFiles(Date.now());
+  assert.equal(opened(), 1);
+  await Promise.all([views.followFiles(later()), views.followFiles(later())]);
+  await until(() => opened() === 2);
+  remove("plot.png");
+  await views.followFiles(later());
+  assert.deepEqual([view.open, view.status], [true, "live"]);
+  write("plot.png", "three");
+  await views.followFiles(later());
+  await until(() => opened() === 3);
+  // The model sees a change it has just made, however recent.
+  write("plot.png", "four, and looking");
+  await update(host, { view: view.id, look: true }, undefined, ctx);
+  await until(() => opened() === 4);
+});
+
+test("only the newest view of a file follows it, and only until it's stopped", async () => {
+  const { views, host, requests } = setup();
+  const { write, ctx } = workspace();
+  write("plot.png", "1");
+  const add = async () =>
+    views.get((await show(host, { image: "plot.png" }, undefined, undefined, ctx)).details.view!)!;
+  const [first, second] = [await add(), await add()];
+  write("plot.png", "two");
+  await views.followFiles(later());
+  const opened = (id: string) =>
+    requests().filter(({ op, view }) => op === "open" && view === id).length;
+  await until(() => opened(second.id) === 2);
+  assert.equal(opened(first.id), 1);
+  close(host, { view: second.id, keep: true });
+  write("plot.png", "three");
+  await views.followFiles(later());
+  assert.equal(second.open, false);
+});
+
+test("a local page reloads when its file changes, unless the user has left it", async () => {
+  const { views, host, requests } = setup();
+  const { write, ctx } = workspace();
+  write("page.html", "1");
+  const { details } = await show(host, { url: "page.html?a#b" }, undefined, undefined, ctx);
+  const view = views.get(details.view!)!;
+  const reloads = () => requests().filter(({ op }) => op === "reload").length;
+  write("page.html", "two");
+  await views.followFiles(later());
+  await until(() => reloads() === 1);
+  view.page.url = "https://example.com/";
+  write("page.html", "three");
+  await views.followFiles(later());
+  view.page.url = undefined;
+  // A reload the model asks for isn't done twice.
+  write("page.html", "four!");
+  await update(host, { view: view.id, reload: true }, undefined, ctx);
+  await until(() => reloads() === 2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await views.followFiles(later());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(reloads(), 2);
+});
+
+test("a resting view wakes when its file changes", async () => {
+  const { views, host } = setup();
+  const { write, ctx } = workspace();
+  write("plot.png", "1");
+  const { details } = await show(host, { image: "plot.png" }, undefined, undefined, ctx);
+  const view = views.get(details.view!)!;
+  views.sweep(Date.now() + 11 * 60_000);
+  assert.deepEqual([view.open, view.status], [false, "still"]);
+  write("plot.png", "two");
+  await views.followFiles(later());
+  assert.equal(view.open, true);
+  await until(() => view.status === "live");
 });

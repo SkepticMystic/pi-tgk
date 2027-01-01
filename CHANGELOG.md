@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Images, SVGs and local pages show their file again when it changes. If several views show the same file, only the newest follows it.
 - The model can replace HTML, an SVG or an image in place, instead of adding another view for each draft. If the new one can't be shown, the old one comes back.
 - The model can look at a view without changing it.
 - The first picture of a session comes sooner: the renderer starts while the model is still writing its call.

@@ -37,6 +37,8 @@ Or show something yourself:
 | `/tgk status`               | Checks the terminal and the renderer, downloading it if needed                                         |
 | `/tgk stop`                 | Freezes every view and stops the renderer                                                              |
 
+A view of a local file shows it again when it changes. That goes for images, SVGs and HTML pages, but not for other files a page loads. If several views show the same file, only the newest follows it, and a view you stop no longer does.
+
 Views slow down while they're scrolled off the screen, and catch up when you return. In regular mode they keep their speed, because pi can't tell when you scroll back.
 
 **To open a view full screen**, click it, or press `Ctrl+Alt+G` for the latest one. Clicking works in pi's fullscreen mode; in regular mode, use the shortcut or `/tgk open`. `Esc` returns.

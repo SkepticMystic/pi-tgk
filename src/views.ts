@@ -7,8 +7,9 @@
 
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { fileOf, fileVersion, versionOf } from "./files.ts";
 import { type Cells, newImageId, type Pixels } from "./kitty.ts";
 import { Renderer, type RendererEvent } from "./renderer.ts";
 import type { Screen } from "./screen.ts";
@@ -106,12 +107,21 @@ export type View = Wanted & {
   tainted?: boolean;
   /** What it was last opened with. */
   opened?: Spec;
+  /** Whether it shows its file again when that changes, and the version it has. */
+  follows?: boolean;
+  fileVersion?: string;
+  /** When a change to its file was first noticed, while that may still be going on. */
+  changing?: number;
 };
 
 const RESIZE_MS = 250;
 const RETRY_MS = 100;
 const SWEEP_MS = 30_000;
 const TRACK_MS = 250;
+const FOLLOW_MS = 500;
+/** How long a file must be left alone before it's read, and how long to wait for that. */
+const QUIET_MS = 100;
+const CHANGING_MS = 2000;
 /** How long a view must be out of sight before it slows down, so that it can load and be scrolled past. */
 const HIDDEN_MS = 1000;
 const SETTLE_MS = 8000;
@@ -149,6 +159,7 @@ export class Views {
   #nextSnapshot = 1;
   #sweeper: NodeJS.Timeout | undefined;
   #tracker: NodeJS.Timeout | undefined;
+  #follower: NodeJS.Timeout | undefined;
   #cell = { width: 16, height: 34 };
   /** Why the browser engine is unavailable, which leaves only images to show. Undefined when nothing is wrong. */
   engineProblem: string | undefined;
@@ -252,7 +263,7 @@ export class Views {
     this.renderer.send({ op: "close", view: id });
     clearTimeout(view.resizing);
     this.#screen.remove(view.images.inline);
-    view.open = false;
+    view.open = view.follows = false;
     view.status = "closed";
     view.failure = undefined;
     view.behind = false;
@@ -332,6 +343,8 @@ export class Views {
     }
     view.tainted = false;
     view.activity = this.#activity(view);
+    // Before the renderer reads the file, so that a change in between is noticed.
+    this.#follow(view);
     this.renderer.send({
       op: "open",
       view: view.id,
@@ -350,6 +363,7 @@ export class Views {
     this.#limitLive();
     this.#sweeper ??= setInterval(() => this.sweep(), SWEEP_MS).unref();
     this.#tracker ??= setInterval(() => this.track(), TRACK_MS).unref();
+    this.#follower ??= setInterval(() => void this.followFiles(), FOLLOW_MS).unref();
     this.#screen.redraw();
   }
 
@@ -390,6 +404,86 @@ export class Views {
     this.#open(view, this.#asked(view));
   }
 
+  // ── Files ──────────────────────────────────────────────────────────────────────────────────
+
+  /** Makes a view show its file again when that changes, instead of any earlier view of the same file. */
+  #follow(view: View): void {
+    const file = fileOf(view.spec);
+    for (const other of this.#views.values()) {
+      if (other !== view && other.follows && fileOf(other.spec) === file) {
+        other.follows = false;
+      }
+    }
+    view.follows = file !== undefined;
+    view.fileVersion = fileVersion(view.spec);
+    view.changing = undefined;
+  }
+
+  /** Looks for changes to the files that views show. Asking is enough, and works on every file system. */
+  async followFiles(now = Date.now()): Promise<void> {
+    const views = [...this.#views.values()].filter((view) => view.follows && view.busy === 0);
+    await Promise.all(views.map((view) => this.refresh(view, now)));
+  }
+
+  /**
+   * Shows what a view's file holds now, and returns whether that is something new. With `now`, a file that
+   * somebody may still be writing is left for the next time.
+   */
+  async refresh(view: View, now?: number): Promise<boolean> {
+    const file = fileOf(view.spec);
+    if (!view.follows || file === undefined) {
+      return false;
+    }
+    const was = view.fileVersion;
+    const info = await stat(file).catch(() => undefined);
+    if (view.fileVersion !== was || !view.follows) {
+      return false;
+    }
+    const version = versionOf(info);
+    if (info === undefined || version === was) {
+      // A file that is gone leaves its last picture.
+      view.changing = undefined;
+      return false;
+    }
+    if (now !== undefined) {
+      view.changing ??= now;
+      if (now - info.mtimeMs < QUIET_MS && now - view.changing < CHANGING_MS) {
+        return false;
+      }
+    }
+    view.fileVersion = version;
+    view.changing = undefined;
+    return this.#reload(view);
+  }
+
+  async #reload(view: View): Promise<boolean> {
+    const { spec } = view;
+    if (isPage(view.kind)) {
+      // The user may have followed a link to somewhere else.
+      if (!view.open || plain(view.page.url ?? spec.url) !== plain(spec.url)) {
+        return false;
+      }
+      this.#unsettle(view, view.settled ? 0 : CHANGE_MS);
+      this.#send(view, { op: "reload" });
+      return true;
+    }
+    try {
+      await this.renderer.start();
+    } catch {
+      // The last picture stays. Opening the view says what's wrong.
+      return false;
+    }
+    if (!view.follows || view.spec !== spec) {
+      return false;
+    }
+    if (!view.open) {
+      // Otherwise it would be the first to stop again.
+      view.usedAt = Date.now();
+    }
+    this.#open(view, this.#asked(view));
+    return true;
+  }
+
   /** Passes on something the user or the model did. */
   input(view: View, request: Record<string, unknown>): void {
     view.usedAt = Date.now();
@@ -425,6 +519,11 @@ export class Views {
     this.input(view, { op: "update", update });
   }
 
+  reload(view: View): void {
+    this.#follow(view);
+    this.input(view, { op: "reload" });
+  }
+
   /** Sends a page to another address, and remembers it for when the view runs again. */
   navigate(view: View, url: string): void {
     this.input(view, { op: "navigate", url });
@@ -432,9 +531,12 @@ export class Views {
     view.kind = "page";
     view.spec = { url, zoom: view.spec.zoom };
     view.caption = undefined;
+    this.#follow(view);
   }
 
+  /** Stops a view and keeps its last picture, whatever happens to its file. */
   freeze(view: View): void {
+    view.follows = false;
     if (view.open) {
       this.renderer.send({ op: "freeze", view: view.id });
       view.open = false;
@@ -556,7 +658,8 @@ export class Views {
     }
     clearInterval(this.#sweeper);
     clearInterval(this.#tracker);
-    this.#sweeper = this.#tracker = undefined;
+    clearInterval(this.#follower);
+    this.#sweeper = this.#tracker = this.#follower = undefined;
     this.#dropSnapshots();
     await this.renderer.stop();
     // Nothing tracks views any more, and by now the latest pictures of those out of sight are on disk.
@@ -1033,11 +1136,17 @@ export class Views {
         view.onScreen !== true &&
         Math.max(view.usedAt, view.seenAt) < oldest
       ) {
+        const { follows } = view;
         this.freeze(view);
+        // It only rests, so a change to its file wakes it.
+        view.follows = follows;
       }
     }
   }
 }
+
+/** An address without its query and fragment. */
+const plain = (url: string | undefined) => url?.replace(/[?#].*$/s, "");
 
 /** Settles with `work`, or rejects as soon as `signal` aborts. */
 function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {

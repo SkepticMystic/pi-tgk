@@ -5,12 +5,11 @@
 // reply, so when a view changes what it takes to draw it, everything has to be drawn again.
 
 import { hash } from "node:crypto";
-import { statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import type { MarkdownTransformContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Marked, type Tokens } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
 import { heading } from "./card.ts";
+import { fileVersion } from "./files.ts";
 import { placeholderRows } from "./kitty.ts";
 import type { Screen } from "./screen.ts";
 import { printable, type ShowInput, type Wanted, wantedFrom } from "./specs.ts";
@@ -108,7 +107,7 @@ export class Replies {
     }
     // The same block always gets the same id, so that a resumed session finds its picture. When the file it names
     // has changed, it's another picture.
-    const id = `r${hash("sha256", JSON.stringify([wanted, fileVersion(wanted)]), "hex").slice(0, 16)}`;
+    const id = `r${hash("sha256", JSON.stringify([wanted, fileVersion(wanted.spec)]), "hex").slice(0, 16)}`;
     const width = context.availableWidth;
     const view =
       views.get(id) ?? views.restore(id, wanted, views.posterCells(id, width, wanted.height));
@@ -187,17 +186,6 @@ function inputFrom(language: "echarts" | "tgk", source: string): ShowInput {
     throw new Error("A tgk block must hold the same JSON as tgk_show takes.");
   }
   return input as ShowInput;
-}
-
-/** Tells versions of a local image or page apart. Feeds change all the time, so they don't count. */
-function fileVersion({ spec: { image, url } }: Wanted): string {
-  try {
-    const file = url?.startsWith("file:") ? fileURLToPath(url) : image;
-    const info = file === undefined ? undefined : statSync(file);
-    return info === undefined ? "" : `${info.mtimeMs} ${info.size}`;
-  } catch {
-    return "missing";
-  }
 }
 
 /** The block as written, and what's wrong with it. */
