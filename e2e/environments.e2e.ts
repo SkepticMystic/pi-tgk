@@ -22,7 +22,7 @@ import {
 } from "./driver.ts";
 import { openPage, page } from "./page.ts";
 import { Shot } from "./shot.ts";
-import { enlarged, saved, shownView, solid } from "./steps.ts";
+import { call, enlarged, saved, shownView, solid } from "./steps.ts";
 
 const exec = promisify(execFile);
 
@@ -227,15 +227,17 @@ describe.for<Options>([
     await pi.ask("show it", { tools: [["tgk_show", { html }]] });
     const wide = await pi.sees(RED);
     await pi.resize(900, 700);
-    // Until it's drawn again for the new width, it's only cut off.
-    await pi.until("a smaller picture", (shot) => {
-      const box = shot.box(RED);
-      return box !== undefined && box.width < 900 && box.height < wide.height * 0.85;
-    });
+    // Until it's drawn again for the new width, it's only cut off, without the button in its corner.
+    await pi.sees(YELLOW);
     const narrow = await pi.sees(RED);
     assert.ok(narrow.width > wide.width - 400, `${narrow.width} of the window's 900 pixels`);
+    assert.ok(narrow.height < wide.height * 0.85, `${narrow.height} of ${wide.height} pixels`);
 
-    const full = await enlarge(pi, RED, narrow);
+    await pi.key("ctrl+alt+g");
+    const full = await pi.until("a page that fills the window", (shot) => {
+      const box = shot.box(RED);
+      return box !== undefined && box.height > 600 && box;
+    });
     await pi.resize(1100, 800);
     const before = await fills(pi, RED, (box) => box.height > full.height + 50);
     await pi.click(await pi.sees(YELLOW));
@@ -276,6 +278,30 @@ describe.for<{ how: string; terminal: Options["terminal"]; quit: (pi: Session) =
     await pi.sees(RED);
   });
 });
+
+test.for<[string, Options]>([
+  ["the terminal", {}],
+  ["SSH", { via: "ssh" }],
+  ["tmux", { via: "tmux" }],
+])(
+  "quitting while a page moves leaves nothing behind at the prompt in %s",
+  async ([, setup], { launch }) => {
+    const pi = await launch({ ...setup, terminal: "kitty", shell: true });
+    const script = `const { style } = document.documentElement;
+      const draw = (count) => {
+        style.background = count % 2 === 0 ? "${RED}" : "#ff2044";
+        requestAnimationFrame(() => draw(count + 1));
+      };
+      draw(0);`;
+    await call(pi, ["tgk_show", { html: solid(RED, `<script>${script}</script>`), height: 6 }]);
+    await pi.sees(RED);
+    assert.equal(await pi.quit(), 0);
+    // Terminals answer pi's questions, and an answer that comes too late is typed into the shell.
+    await sleep(500);
+    const prompt = (await pi.text()).trimEnd().split("\n").at(-1)!;
+    assert.match(prompt, /^\$\s*$/);
+  },
+);
 
 test("when pi is terminated with a view full screen, the shell gets its mouse back", async ({
   launch,

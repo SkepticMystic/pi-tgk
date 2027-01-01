@@ -39,13 +39,13 @@ const MENU_ROOM = 12;
 
 export class FullScreen implements Component {
   readonly capturesViewportInput = true;
-  /** Kept up to date by pi. A dialog on top of the view takes the focus. */
-  focused = false;
+  #focused = false;
   readonly #view: View;
   readonly #views: Views;
   readonly #screen: Screen;
   readonly #theme: Theme;
   readonly #close: () => void;
+  readonly #interrupted: () => void;
   readonly #question: () => string | undefined;
   readonly #browse: (url: string) => Promise<string>;
   readonly #ownsMouse: boolean;
@@ -77,6 +77,8 @@ export class FullScreen implements Component {
     screen: Screen;
     theme: Theme;
     close: () => void;
+    /** Called when something else gets the keys. */
+    interrupted: () => void;
     /** What the user will be asked after leaving, if anything. */
     question: () => string | undefined;
     /** Opens an address in the user's own browser, and resolves with what to tell them. */
@@ -87,6 +89,7 @@ export class FullScreen implements Component {
     this.#screen = options.screen;
     this.#theme = options.theme;
     this.#close = options.close;
+    this.#interrupted = options.interrupted;
     this.#question = options.question;
     this.#browse = options.browse;
     this.#ownsMouse = options.screen.tui?.mode === "regular";
@@ -100,6 +103,24 @@ export class FullScreen implements Component {
       process.once("exit", this.#restoreMouse);
     }
     void this.#views.openFull(this.#view, this.#stage());
+  }
+
+  get focused(): boolean {
+    return this.#focused;
+  }
+
+  /** Set by pi. */
+  set focused(focused: boolean) {
+    const lost = this.#focused && !focused;
+    this.#focused = focused;
+    if (lost) {
+      // pi is still busy moving the focus, and may give it back.
+      queueMicrotask(() => {
+        if (!this.#focused) {
+          this.#interrupted();
+        }
+      });
+    }
   }
 
   readonly #restoreMouse = () => {

@@ -49,7 +49,7 @@ async function openBeforeQuestion(pi: Session, url: string): Promise<FullPage> {
 }
 
 test.for(terminals)(
-  "the mouse works in a full-screen page except while an extension asks something, in $terminal",
+  "the mouse works in a full-screen page, which makes way when an extension asks something, in $terminal",
   async (setup, { launch, site }) => {
     const pi = await launchWithChooser(launch, setup);
     const web = await serve(site, {
@@ -82,28 +82,18 @@ test.for(terminals)(
     await pi.sees(RED);
 
     await writeFile(join(pi.home, "go"), "");
-    await until("the call that needs an answer", () => pi.model.requests.length === 3);
-    // The question is hidden below the page, which is a known bug (see below), so there's nothing to wait for.
-    await sleep(1000);
+    await pi.until(
+      "the page back in place",
+      (shot) => (shot.box(PAPER)?.width ?? 1e4) < full.picture.width,
+    );
     for (const [use] of uses) await use();
-    await pi.click(reload);
-    // Long enough for the page to have noticed.
+    // Long enough for the page to have noticed, and for keys to count again.
     await sleep(1000);
     await web.hears();
-    assert.equal(web.visits().length, 2);
     await pi.key("Down", "Down", "Return");
     await until("the answer", () => pi.model.requests.length === 4);
     assert.equal(pi.model.result()?.text, "Chose third");
-
-    for (const [use, effect] of uses) {
-      await use();
-      await web.hears(effect);
-    }
-    await pi.key("Escape");
-    await pi.until(
-      "the page back in place",
-      (shot) => (shot.box(PAPER)?.width ?? 0) < full.picture.width,
-    );
+    await pi.answered();
     await pi.ask("hello", { text: "Yes." });
     await until("the prompt", () => pi.model.requests.length === 5);
     assert.match(
@@ -140,22 +130,35 @@ test("clicks are exact to the pixel, also after Ghostty's own zoom keys", async 
   await clicksLand();
 });
 
-// A full-screen view covers the dialogs of other extensions, which have the keys all the same.
-test("known bug: a question from an extension is hidden below a full-screen page", async ({
-  launch,
-  site,
-}) => {
-  const pi = await launchWithChooser(launch, { terminal: "kitty" });
-  const web = await serve(site, { "/": page("") });
-  await openBeforeQuestion(pi, web.url);
-  await writeFile(join(pi.home, "go"), "");
-  await until("the call that needs an answer", () => pi.model.requests.length === 3);
-  await assert.rejects(pi.reads("Which one?", 5000), /Waited 5s for Which one\?/);
-  // It was there all the time.
-  await pi.key("Down", "Return");
-  await until("the answer", () => pi.model.requests.length === 4);
-  assert.equal(pi.model.result()?.text, "Chose second");
-});
+test.for<Options>([
+  { terminal: "kitty", mode: "fullscreen" },
+  { terminal: "kitty", mode: "regular" },
+])(
+  "a question from an extension can be seen, and typing in a page doesn't answer it, in $mode mode",
+  async (setup, { launch, site }) => {
+    const pi = await launchWithChooser(launch, setup);
+    const web = await serve(site, {
+      "/": page(`<input style="top: 100px; background: ${RED}" oninput="say(value)">`),
+    });
+    await openBeforeQuestion(pi, web.url);
+    await pi.click(await pi.sees(RED));
+    await pi.type("a");
+    await web.hears("a");
+    await writeFile(join(pi.home, "go"), "");
+    // As if the user were still typing.
+    const asked = pi.reads("Which one?");
+    let typing = true;
+    void asked.finally(() => (typing = false)).catch(() => {});
+    while (typing) await pi.key("b", "Return");
+    await asked;
+    // Long enough for an answer to have reached the model, and for keys to count again.
+    await sleep(1500);
+    assert.equal(pi.model.requests.length, 3);
+    await pi.key("Down", "Return");
+    await until("the answer", () => pi.model.requests.length === 4);
+    assert.equal(pi.model.result()?.text, "Chose second");
+  },
+);
 
 test.for(terminals)(
   "the terminal has its mouse back after a full-screen page, in $terminal",

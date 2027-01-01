@@ -89,11 +89,17 @@ export class Renderer {
     if (signal.aborted) {
       throw new Error("The renderer was stopped.");
     }
-    // Not detached: tg reads the cell size from the controlling terminal.
-    const child = spawn(tg, ["serve", "--cache", this.#handlers.cacheDirectory], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...MALLOC, ...process.env },
-    });
+    // Not detached: tg reads the cell size from the controlling terminal. So it's also told when the terminal closes,
+    // which would end it before it can free its shared memory. It ends when pi does anyway, as its input closes.
+    const ignoringHangups = ["-c", 'trap "" HUP; exec "$0" "$@"', tg];
+    const child = spawn(
+      "/bin/sh",
+      [...ignoringHangups, "serve", "--cache", this.#handlers.cacheDirectory],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: { ...MALLOC, ...process.env },
+      },
+    );
     if (child.pid === undefined) {
       // When Node runs out of file descriptors, the child has no streams to listen to, only this error.
       const [error] = (await once(child, "error")) as [Error];

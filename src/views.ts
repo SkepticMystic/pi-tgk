@@ -102,6 +102,8 @@ export type View = Wanted & {
   drawnOn?: string;
   /** Frames were held back while nobody could see the view, so the terminal's picture may be out of date. */
   behind?: boolean;
+  /** Settles when the terminal has read the latest frame. */
+  reading?: Promise<boolean>;
   /** Counts pictures saved to disk, so a still copy knows when to reload. */
   posters: number;
   /** The card's title, fixed once the view is ready. */
@@ -624,7 +626,16 @@ export class Views {
   freeze(view: View): void {
     view.follows = false;
     if (view.open) {
-      this.renderer.send({ op: "freeze", view: view.id });
+      // It takes back a frame that hasn't been read, and the terminal would be left without a picture.
+      if (view.reading === undefined) {
+        this.renderer.send({ op: "freeze", view: view.id });
+      } else {
+        void view.reading.then(() => {
+          if (!view.open) {
+            this.renderer.send({ op: "freeze", view: view.id });
+          }
+        });
+      }
       view.open = false;
       view.status = "still";
       wake(view);
@@ -748,6 +759,10 @@ export class Views {
     clearInterval(this.#follower);
     this.#sweeper = this.#tracker = this.#follower = undefined;
     this.#dropSnapshots();
+    const reading = [...this.#views.values()].flatMap((view) => view.reading ?? []);
+    if (reading.length > 0) {
+      await Promise.all(reading);
+    }
     await this.renderer.stop();
     // Nothing tracks views any more, and by now the latest pictures of those out of sight are on disk.
     for (const view of this.#views.values()) {
@@ -1142,7 +1157,8 @@ export class Views {
       ack(false, false);
       return;
     }
-    const fresh = Date.now() >= view.progress.from;
+    const { progress } = view;
+    const fresh = Date.now() >= progress.from;
     if (!this.#screen.canDraw) {
       if (fresh) {
         this.#arrived(view, "painted");
@@ -1169,14 +1185,20 @@ export class Views {
       setTimeout(() => this.#send(view, { op: "credit" }), RETRY_MS).unref();
       return;
     }
-    if (fresh) {
+    // Until the terminal has read a frame in shared memory, it's the renderer that has to free it.
+    const reading = this.#screen.caughtUp();
+    view.reading = reading;
+    const read = await reading;
+    if (view.reading === reading) {
+      view.reading = undefined;
+    }
+    if (fresh && view.progress === progress) {
       this.#arrived(view, "painted");
     }
-    await this.#screen.drained();
     // Nobody can see this view, so once it has shown its last change, it waits with its next frame until
     // #uncover() or another change asks for it.
     view.behind = this.#activity(view) === "background" && view.progress.painted === true;
-    ack(true, !view.behind);
+    ack(read, !view.behind);
     if (place === "inline") {
       view.redrawing?.resolve();
       view.redrawing = undefined;

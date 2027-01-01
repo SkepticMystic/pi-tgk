@@ -22,18 +22,28 @@ afterEach(async () => {
   delete process.env.FAKE_TG_LOG;
 });
 
-function setup({ draws = true, liveViews = 6 } = {}) {
+function setup({ draws = true, liveViews = 6, mode = "png" as "png" | "shm" } = {}) {
   const cacheDirectory = mkdtempSync(join(tmpdir(), "pi-tgk-"));
   const log = join(cacheDirectory, "requests");
   process.env.FAKE_TG_LOG = log;
   const written: string[] = [];
+  let listener: (data: string) => unknown;
   const tui = {
     mode: "fullscreen",
-    terminal: { rows: 40, columns: 100, write: (data: string) => written.push(data) },
+    terminal: {
+      rows: 40,
+      columns: 100,
+      kittyProtocolActive: true,
+      write: (data: string) => written.push(data),
+    },
+    addInputListener: (added: typeof listener) => {
+      listener = added;
+      return () => {};
+    },
     requestRender() {},
   };
   const screen = new Screen();
-  screen.graphics = { ...screen.graphics, mode: draws ? "png" : "none" };
+  screen.graphics = { ...screen.graphics, mode: draws ? mode : "none" };
   screen.attach(tui as unknown as TUI);
   const views = new Views({
     screen,
@@ -67,7 +77,9 @@ function setup({ draws = true, liveViews = 6 } = {}) {
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
-  return { views, screen, tui, written, host, requests };
+  /** What the terminal sends. */
+  const input = (data: string) => listener(data);
+  return { views, screen, tui, written, host, requests, input };
 }
 
 const tuiContext = { cwd: "/w", mode: "tui", hasUI: true } as never;
@@ -97,6 +109,34 @@ test("showing a chart draws it and acknowledges the frame", async () => {
     requests().find((request) => request.op === "ack"),
     { op: "ack", view: view.id, frame: 1, shown: true, credit: true },
   );
+});
+
+test("a frame counts as shown only once the terminal has read it", async () => {
+  const { host, written, requests, input } = setup({ mode: "shm" });
+  const showing = show(host, { chart: {} }, undefined, undefined, tuiContext);
+  await until(() => written.includes("\x1b[5n"));
+  // Long enough for the renderer, a process of its own, to have heard of it.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const acks = () => requests().filter(({ op }) => op === "ack");
+  assert.deepEqual(acks(), []);
+  input("\x1b[0n");
+  await until(() => acks().length === 1);
+  assert.equal(acks()[0].shown, true);
+  await showing;
+});
+
+test("a view is stopped only once the terminal has its last picture", async () => {
+  const { views, host, requests, written, input } = setup({ mode: "shm" });
+  const showing = show(host, { chart: {} }, undefined, undefined, tuiContext);
+  await until(() => written.includes("\x1b[5n"));
+  const [view] = views.list();
+  views.freeze(view!);
+  input("\x1b[0n");
+  await showing.catch(() => undefined);
+  await until(() => requests().some(({ op }) => op === "freeze"));
+  const ops = requests().map(({ op }) => op);
+  assert.ok(ops.indexOf("ack") < ops.indexOf("freeze"), ops.join(" "));
+  assert.equal(view!.open, false);
 });
 
 test("look goes to the model without becoming part of the drawn result", async () => {

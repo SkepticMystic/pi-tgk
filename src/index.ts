@@ -55,6 +55,8 @@ const ACTION_EVENT = "tgk:action";
 const REPLY_GUIDELINE = `To put a chart in the middle of an explanation, write its ECharts option as JSON in an \`\`\`echarts code block, which the user sees drawn in place. Use ${SHOW} instead to get errors back or to change the chart later, and a \`\`\`json block when the user wants to read the option itself.`;
 // Pictures to send again when pi leaves its fullscreen mode and prints the transcript.
 const REPLAYED = 8;
+// Keys pressed this soon after a question has appeared were meant for the view that it replaced.
+const STRAY_KEYS_MS = 1000;
 
 type Entry = { wanted: Wanted; details: Details };
 type ClosedEntry = { view: string };
@@ -155,8 +157,12 @@ export default function tgk(pi: ExtensionAPI): void {
     shown = { view, left };
     try {
       await context.ui.custom<void>(
-        (_tui, theme, _keys, done) => {
-          const leave = () => done();
+        (tui, theme, _keys, done) => {
+          let leaving = false;
+          const leave = () => {
+            leaving = true;
+            done();
+          };
           shown = { view, left, close: leave };
           return new FullScreen({
             view,
@@ -164,6 +170,14 @@ export default function tgk(pi: ExtensionAPI): void {
             screen,
             theme,
             close: leave,
+            // Such as a question from another extension. The view would hide it, and typing in a page would answer it.
+            interrupted: () => {
+              if (!leaving) {
+                const accept = tui.addInputListener(() => ({ consume: true }));
+                setTimeout(accept, STRAY_KEYS_MS);
+                leave();
+              }
+            },
             question: () => [...waiting][0]?.question,
             browse: (url) => browse(url, screen.graphics.remote, copy),
           });
@@ -603,6 +617,9 @@ export default function tgk(pi: ExtensionAPI): void {
     closing = true;
     clearTimeout(matching);
     const replay = reason === "quit" && context?.mode === "tui" && screen.canDraw;
+    if (reason === "quit") {
+      screen.stopWaiting();
+    }
     // Give the renderer a moment to save its last pictures, but don't make quitting feel slow.
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 500);

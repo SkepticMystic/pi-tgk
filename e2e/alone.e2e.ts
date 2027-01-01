@@ -108,13 +108,14 @@ describe.for<Terminal>(["ghostty", "kitty"])("%s", (terminal) => {
     }
   });
 
-  test("pi and the renderer end when the window is closed or the terminal is killed", async ({
+  test("nothing is left when the window is closed or the terminal is killed", async ({
     launch,
   }) => {
     for (const end of [
       (session: Session) => session.key("alt+F4"),
       async (session: Session) => process.kill(await terminalOf(session), "SIGKILL"),
     ]) {
+      const frames = await watchFrames();
       const session = await launch({ terminal });
       await showMovingPage(session);
       await enlarge(session);
@@ -122,6 +123,7 @@ describe.for<Terminal>(["ghostty", "kitty"])("%s", (terminal) => {
       await end(session);
       await noRenderer();
       await until("pi to end", () => !existsSync(`/proc/${pi}`));
+      await freed(frames);
     }
   });
 
@@ -132,11 +134,8 @@ describe.for<Terminal>(["ghostty", "kitty"])("%s", (terminal) => {
     await noRenderer();
   });
 
-  // The terminal frees a frame when it reads its name. src/views.ts tells the renderer that a frame is shown as soon
-  // as the name is written, so once the terminal is gone nobody frees what it hadn't read.
-  test("known bug: frames that the terminal hadn't read stay when it's killed", async ({
-    launch,
-  }) => {
+  // The terminal frees a frame when it reads its name. Until then it's the renderer's.
+  test("no frame is left that the terminal hadn't read when it's killed", async ({ launch }) => {
     const frames = await watchFrames();
     const pi = await launch({ terminal });
     await showMovingPage(pi);
@@ -144,27 +143,35 @@ describe.for<Terminal>(["ghostty", "kitty"])("%s", (terminal) => {
     const id = await terminalOf(pi);
     // Stopped, it certainly has some left to read.
     process.kill(id, "SIGSTOP");
-    await until("unread frames", async () => (await frames()).length > 2);
+    await until("an unread frame", async () => (await frames()).length > 0);
     process.kill(id, "SIGKILL");
     await noRenderer();
-    await assert.rejects(freed(frames), /Waited 5s for all frames to be freed/);
+    await freed(frames);
   });
 });
 
-// Writing to a terminal never leaves anything for Node to drain, so drained() in src/screen.ts doesn't wait. Frames
-// of several megabytes pile up until their names fill the terminal's input, and then pi hangs.
-test("known bug: frames pile up in memory while the terminal is busy", async ({ launch }) => {
+test("frames don't pile up in memory while the terminal is busy", async ({ launch }) => {
   const frames = await watchFrames();
   const pi = await launch({ terminal: "kitty" });
   await showMovingPage(pi);
   await enlarge(pi);
   const id = await terminalOf(pi);
   process.kill(id, "SIGSTOP");
+  let most = 0;
   try {
-    await until("frames to pile up", async () => (await frames()).length > 30);
+    // More than a hundred would be made in this time.
+    for (let look = 0; look < 30; look += 1) {
+      await sleep(100);
+      most = Math.max(most, (await frames()).length);
+    }
   } finally {
     process.kill(id, "SIGCONT");
   }
+  // One that's being made, one that's unread, and another each time that waiting for the terminal is given up.
+  assert.ok(most >= 1 && most <= 4, `${most} frames`);
+  await pi.key("Escape");
+  await pi.enter("/tgk stop");
+  await freed(frames);
 });
 
 test("over SSH, frames don't go through shared memory", async ({ launch }) => {

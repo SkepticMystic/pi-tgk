@@ -11,7 +11,7 @@ import { DEFAULTS, loadConfig, parseConfig } from "../src/config.ts";
 import { DIACRITICS } from "../src/diacritics.ts";
 import { FullScreen, keyFrom } from "../src/fullscreen.ts";
 import { newImageId, placeholderRows, transmit } from "../src/kitty.ts";
-import { chooseGraphics } from "../src/screen.ts";
+import { chooseGraphics, Screen } from "../src/screen.ts";
 import {
   inlineCells,
   isRemote,
@@ -409,6 +409,7 @@ function fullScreen(view: object, screen: object = {}) {
   const sent: Opened["sent"] = [];
   const written: string[] = [];
   let closed = false;
+  let interrupted = 0;
   const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
   const all = {
     kind: "chart",
@@ -438,6 +439,9 @@ function fullScreen(view: object, screen: object = {}) {
     close() {
       closed = true;
     },
+    interrupted() {
+      interrupted += 1;
+    },
     question: () => undefined,
     browse: async (url: string) => `opened ${url}`,
   } as never);
@@ -450,8 +454,74 @@ function fullScreen(view: object, screen: object = {}) {
     footer,
     written,
     closed: () => closed,
+    interrupted: () => interrupted,
   };
 }
+
+test("full screen says when something else gets the keys, unless they come straight back", async () => {
+  const { component, interrupted } = fullScreen({});
+  component.focused = true;
+  component.focused = false;
+  component.focused = true;
+  await Promise.resolve();
+  assert.equal(interrupted(), 0);
+  component.focused = false;
+  await Promise.resolve();
+  assert.equal(interrupted(), 1);
+});
+
+test("a frame in shared memory waits until the terminal has read the one before", async () => {
+  vi.useFakeTimers();
+  try {
+    const listeners = new Set<(data: string) => unknown>();
+    const written: string[] = [];
+    const terminal = { kittyProtocolActive: true, write: (data: string) => written.push(data) };
+    const screen = new Screen();
+    screen.attach({
+      terminal,
+      addInputListener: (listener: (data: string) => unknown) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    } as never);
+    const answer = () => [...listeners].map((listener) => listener("\x1b[0n"));
+    const read: boolean[] = [];
+    const draw = (mode: "shm" | "png") => {
+      screen.graphics = { ...screen.graphics, mode };
+      void screen.caughtUp().then((done) => read.push(done));
+    };
+    const count = async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      return read.length;
+    };
+    // Somebody else's question.
+    assert.deepEqual(answer(), [undefined]);
+    draw("png");
+    assert.equal(await count(), 1);
+    assert.deepEqual(written, []);
+    draw("shm");
+    draw("shm");
+    assert.deepEqual(written, ["\x1b[5n", "\x1b[5n"]);
+    assert.equal(await count(), 1);
+    assert.deepEqual(answer(), [{ consume: true }]);
+    assert.equal(await count(), 2);
+    // An answer that got lost holds up one frame, and not the ones after it.
+    await vi.advanceTimersByTimeAsync(2000);
+    assert.equal(await count(), 3);
+    draw("shm");
+    assert.equal(await count(), 3);
+    answer();
+    assert.equal(await count(), 4);
+    // pi is quitting, so nobody would read the answer.
+    terminal.kittyProtocolActive = false;
+    draw("shm");
+    assert.equal(await count(), 5);
+    assert.equal(written.length, 3);
+    assert.deepEqual(read, [true, true, false, true, true]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("Ctrl+C copies from a running page, and closes anything else", () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;

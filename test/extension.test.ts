@@ -65,6 +65,7 @@ async function load({
   let transformer: Handler = () => {};
   let refreshes = 0;
   let background = { r: 30, g: 30, b: 46 };
+  const listeners = new Set<Handler>();
   const theme = {
     appearance: "dark",
     fg: (_color: string, text: string) => text,
@@ -72,7 +73,10 @@ async function load({
   };
   const tui = {
     mode,
-    addInputListener: () => () => {},
+    addInputListener: (listener: Handler) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     requestRender() {},
     invalidate: () => {
       refreshes += 1;
@@ -165,6 +169,8 @@ async function load({
         ...context,
       }),
     refreshes: () => refreshes,
+    /** What the terminal sends. Returns whether extensions let it through to pi. */
+    input: (data: string) => ![...listeners].some((listener) => listener(data)?.consume),
     overlay: () => overlay,
     widget: () => widget!,
     queries: () => queries,
@@ -283,6 +289,33 @@ test("a question waits until the user leaves full screen, and says so there", as
   component.handleInput!("\x1b");
   await first;
   assert.deepEqual(asked, [`Show page: ${url}?`]);
+});
+
+test("full screen makes way for another extension's question, and typing in the page doesn't answer it", async () => {
+  const pi = await load();
+  const args = { html: "<p>x</p>" };
+  const card = pi.draw(await pi.show(args), args);
+  const open = () => {
+    card.handleMouse!(click);
+    return Object.assign(pi.overlay()!.component, { focused: true });
+  };
+  open().handleInput!("\x1b");
+  assert.equal(pi.overlay(), undefined);
+  assert.equal(pi.input("\r"), true);
+  await Promise.resolve();
+
+  const view = open();
+  vi.useFakeTimers();
+  try {
+    view.focused = false;
+    await Promise.resolve();
+    assert.equal(pi.overlay(), undefined);
+    assert.equal(pi.input("\r"), false);
+    vi.advanceTimersByTime(1000);
+    assert.equal(pi.input("\r"), true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("closing with a dialog open answers it, so the page can carry on", async () => {

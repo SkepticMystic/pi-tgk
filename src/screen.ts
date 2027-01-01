@@ -7,7 +7,10 @@ import type { Config } from "./config.ts";
 import { type Cells, imageIn, type Pixels, remove, transmit } from "./kitty.ts";
 
 const run = promisify(execFile);
-const DRAIN_MS = 1000;
+// Asks the terminal whether it works. It answers in order, so the answer also says that it has read all the rest.
+const ASK = "\x1b[5n";
+const ANSWER = "\x1b[0n";
+const ANSWER_MS = 2000;
 
 export type Graphics = {
   /** How to get frames from the renderer, or `none` if this terminal can't show live views. */
@@ -133,13 +136,33 @@ export class Screen {
     reason: "not checked yet",
   };
   #tui: TUI | undefined;
+  #stopListening: (() => void) | undefined;
+  #asked = 0;
+  #answered = 0;
+  #waiting: Array<{ number: number; resolve: (read: boolean) => void }> = [];
 
   attach(tui: TUI): void {
+    this.detach();
     this.#tui = tui;
+    this.#stopListening = tui.addInputListener((data) => {
+      if (data !== ANSWER || this.#asked === 0) {
+        return undefined;
+      }
+      this.#caughtUpTo(Math.min(this.#asked, this.#answered + 1), true);
+      return { consume: true };
+    });
   }
 
   detach(): void {
+    this.#stopListening?.();
+    this.#stopListening = undefined;
     this.#tui = undefined;
+    this.stopWaiting();
+  }
+
+  /** Gives up on the answers that haven't come. */
+  stopWaiting(): void {
+    this.#caughtUpTo(this.#asked, false);
   }
 
   get tui(): TUI | undefined {
@@ -210,19 +233,38 @@ export class Screen {
     this.#tui?.terminal.write(data);
   }
 
-  /** Resolves once the terminal has caught up, so a slow connection lowers the frame rate instead of queueing frames. */
-  drained(): Promise<void> {
-    if (!process.stdout.writableNeedDrain) {
-      return Promise.resolve();
+  /**
+   * Resolves once the terminal has read the frames in shared memory that it was told of, so a slow one lowers the
+   * frame rate instead of queueing them. Only their names are written, and thousands of those fit in its input.
+   * Pixels don't, so pi can't write them faster than the terminal reads. False means that it never said so.
+   */
+  async caughtUp(): Promise<boolean> {
+    // pi turns this protocol off when it's about to stop reading. The answer would then go to the shell, or to a
+    // program that pi started.
+    if (this.graphics.mode !== "shm" || this.#tui?.terminal.kittyProtocolActive !== true) {
+      return true;
     }
-    return new Promise((resolve) => {
-      const finish = () => {
-        clearTimeout(timer);
-        process.stdout.off("drain", finish);
-        resolve();
-      };
-      const timer = setTimeout(finish, DRAIN_MS);
-      process.stdout.once("drain", finish);
-    });
+    this.#asked += 1;
+    const number = this.#asked;
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    this.#waiting.push({ number, resolve });
+    // An answer can get lost.
+    const timer = setTimeout(
+      () => this.#caughtUpTo(Math.max(this.#answered, number), false),
+      ANSWER_MS,
+    ).unref();
+    this.#tui.terminal.write(ASK);
+    const read = await promise;
+    clearTimeout(timer);
+    return read;
+  }
+
+  #caughtUpTo(answered: number, read: boolean): void {
+    this.#answered = answered;
+    const ready = this.#waiting.filter(({ number }) => number <= answered);
+    this.#waiting = this.#waiting.filter(({ number }) => number > answered);
+    for (const { resolve } of ready) {
+      resolve(read);
+    }
   }
 }

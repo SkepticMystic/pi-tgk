@@ -11,6 +11,8 @@
 - Fixed: a view that the model stopped while it was full screen kept its picture from before that.
 - Fixed: a `tgk` block that names a file became another view each time the file changed, even after you had closed it.
 - Fixed: changing a chart that never stops moving still took 8 seconds while it was out of sight.
+- Fixed: questions from other extensions were hidden behind a full-screen view but still got the keys. The view now closes when one appears, and keys pressed in the first second don't answer it.
+- Fixed: when the terminal couldn't keep up, pictures piled up in shared memory, and pi could hang. The next one now waits until the terminal has read the one before. Closing the window no longer leaves any behind, either.
 - The first picture of a session comes sooner: the renderer starts while the model is still writing its call.
 - In pi's regular mode, moving the mouse over a full-screen view no longer makes pi draw the whole transcript for every movement.
 - On Linux, the renderer gives memory back after views freeze instead of holding on to it.
