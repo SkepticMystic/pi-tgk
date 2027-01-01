@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { type Cells, newImageId, type Pixels } from "./kitty.ts";
 import { Renderer, type RendererEvent } from "./renderer.ts";
 import type { Screen } from "./screen.ts";
-import { inlineCells, isPage, keepsOwnSize, type Wanted } from "./specs.ts";
+import { inlineCells, isPage, keepsOwnSize, type Spec, type Wanted } from "./specs.ts";
 
 export type Place = "inline" | "full";
 /**
@@ -84,6 +84,8 @@ export type View = Wanted & {
   /** When the inline picture was last on the screen, and whether it is now. Undefined if pi can't say. */
   seenAt: number;
   onScreen?: boolean;
+  /** It has just been opened, so until its first layout, events are still about what it showed before. */
+  opening?: boolean;
   /** What the renderer was last told about how closely the view is being watched. */
   activity?: Activity;
   /** The terminal surface that has the inline picture. */
@@ -102,6 +104,8 @@ export type View = Wanted & {
   generation?: number;
   /** The renderer's own record of the changes includes some that failed. */
   tainted?: boolean;
+  /** What it was last opened with. */
+  opened?: Spec;
 };
 
 const RESIZE_MS = 250;
@@ -296,20 +300,30 @@ export class Views {
     if (view.open) {
       return;
     }
-    view.open = true;
     view.status = "loading";
+    view.onScreen = undefined;
+    this.#open(
+      view,
+      view.place === "full" && view.cells.full !== undefined
+        ? view.cells.full
+        : this.#wantInline(view),
+    );
+  }
+
+  /** Opens a view in the renderer, which must be running. One that is open already starts again. */
+  #open(view: View, { cols, rows }: Cells): void {
+    const cells = { cols, rows };
+    view.open = view.opening = true;
+    if (view.status === "failed") {
+      view.status = "loading";
+    }
     view.failure = undefined;
     view.hover = view.dialog = view.menu = undefined;
     view.problems = 0;
     view.behind = false;
     this.#unsettle(view);
     view.errors = [];
-    view.errorCount = 0;
     view.drawnOn = this.#screen.surface;
-    const cells =
-      view.place === "full" && view.cells.full !== undefined
-        ? view.cells.full
-        : this.#wantInline(view);
     view.sent = { ...cells, place: view.place };
     if (view.tainted && view.generation === this.renderer.generation) {
       // Closing makes the renderer forget its changes; the good ones are sent again below.
@@ -317,7 +331,6 @@ export class Views {
       view.generation = undefined;
     }
     view.tainted = false;
-    view.onScreen = undefined;
     view.activity = this.#activity(view);
     this.renderer.send({
       op: "open",
@@ -326,17 +339,55 @@ export class Views {
       ...cells,
       activity: view.activity,
     });
-    // The renderer remembers updates when a view reopens, but a new process has never seen them.
-    if (view.generation !== this.renderer.generation) {
+    // The renderer remembers updates when the same view reopens, but a new process has never seen them.
+    if (view.generation !== this.renderer.generation || view.opened !== view.spec) {
       for (const update of view.updates) {
         this.renderer.send({ op: "update", view: view.id, update });
       }
     }
     view.generation = this.renderer.generation;
+    view.opened = view.spec;
     this.#limitLive();
     this.#sweeper ??= setInterval(() => this.sweep(), SWEEP_MS).unref();
     this.#tracker ??= setInterval(() => this.track(), TRACK_MS).unref();
     this.#screen.redraw();
+  }
+
+  /** Shows something else in a view's place. If that fails, what it showed before comes back. */
+  async replace(view: View, wanted: Wanted, signal?: AbortSignal): Promise<Outcome> {
+    const { kind, spec, title, height, updates } = view;
+    const before = { kind, spec, title, height, updates };
+    await this.#become(
+      view,
+      { ...wanted, title: wanted.title ?? title, height, updates: [] },
+      signal,
+    );
+    const outcome = await this.settle(view, signal);
+    if (outcome.failed !== undefined && view.status !== "closed") {
+      await this.#become(view, before).catch((error: Error) => this.fail(view, error));
+    }
+    return outcome;
+  }
+
+  async #become(
+    view: View,
+    content: Wanted & Pick<View, "updates">,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await unlessAborted(this.renderer.start(), signal);
+    if (view.status === "closed") {
+      throw new Error("It was closed.");
+    }
+    Object.assign(view, {
+      ...content,
+      page: {},
+      natural: undefined,
+      shown: undefined,
+      shrunk: undefined,
+      caption: undefined,
+    });
+    view.usedAt = view.seenAt = Date.now();
+    this.#open(view, this.#asked(view));
   }
 
   /** Passes on something the user or the model did. */
@@ -546,6 +597,13 @@ export class Views {
   #wantInline(view: View): Cells {
     const width = view.inlineWidth ?? this.#screen.cols - 2 * CARD_MARGIN;
     return inlineCells(view, Math.max(8, width), this.#screen.rows, this.#cell);
+  }
+
+  /** The room to ask for when a view opens again where it is. What an image takes up may be less. */
+  #asked(view: View): Cells {
+    return view.place === "full" && view.sent?.place === "full"
+      ? view.sent
+      : this.#wantInline(view);
   }
 
   /** Makes room for a view that is about to run, so that what's around it needn't move when it appears. */
@@ -760,8 +818,12 @@ export class Views {
     if (view === undefined || (view.status === "closed" && event.event !== "frame")) {
       return;
     }
+    if (view.opening && !["layout", "frame", "error", "snapshot"].includes(event.event)) {
+      return;
+    }
     switch (event.event) {
       case "layout": {
+        view.opening = false;
         // A reply to an older size can arrive late; applying it would misplace the picture.
         const asked = event.asked as Cells | undefined;
         if (
@@ -875,6 +937,10 @@ export class Views {
     const expected = view.cells[place];
     const ack = (shown: boolean, credit: boolean) =>
       this.renderer.send({ op: "ack", view: view.id, frame: event.frame, shown, credit });
+    if (view.opening) {
+      ack(false, false);
+      return;
+    }
     if (!this.#screen.canDraw) {
       // Keep the first frame; snapshots don't need more.
       ack(true, false);

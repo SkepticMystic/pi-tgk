@@ -52,6 +52,10 @@ An ` ```echarts ` code block holding an option is drawn in place, between your p
 - After an edit, `tgk_update` with `reload: true` and `look: true` lets you check the result.
 - An address that can't be reached still renders, as an error page. Check the page title in the result.
 
+## Drafts
+
+To revise HTML, an SVG or an image you've shown, pass the new one to `tgk_update` as `html`, `svg` or `image`. It takes the place of the old one.
+
 ## HTML
 
 - Match the terminal with `var(--tgk-background)` and `var(--tgk-foreground)`. `prefers-color-scheme` works too.

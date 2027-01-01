@@ -49,11 +49,11 @@ On pages, `Ctrl+C` copies the selected text (on macOS it returns, like `Esc`), `
 
 ## What the model gets
 
-| Tool         | Purpose                                                                      |
-| ------------ | ---------------------------------------------------------------------------- |
-| `tgk_show`   | Show a `chart`, `url`, `html`, `svg` or `image`                              |
-| `tgk_update` | Merge a chart option, append points, navigate or reload a page, or just look |
-| `tgk_close`  | Remove a view, or stop it and keep its last picture                          |
+| Tool         | Purpose                                                                                                        |
+| ------------ | -------------------------------------------------------------------------------------------------------------- |
+| `tgk_show`   | Show a `chart`, `url`, `html`, `svg` or `image`                                                                |
+| `tgk_update` | Merge a chart option, append points, replace HTML, an SVG or an image, navigate or reload a page, or just look |
+| `tgk_close`  | Remove a view, or stop it and keep its last picture                                                            |
 
 The model can also write a chart straight into a reply, as an `echarts` code block holding the option. A `tgk` block takes the same JSON as `tgk_show`. These are drawn where live views work and nothing needs your approval; otherwise you see the block as written. Open them with the shortcut or `/tgk open`: pi doesn't pass on clicks inside a reply. You see any errors in them, but the model doesn't.
 
@@ -109,7 +109,7 @@ Start with `/tgk status`.
 - **"no live views"**: the line says why. For a terminal that isn't recognized, try `"graphics": "on"`.
 - **Blank boxes**: the terminal accepted the graphics but doesn't draw placeholders. Set `"graphics": "off"`.
 - **The download fails**: allow `github.com` and `release-assets.githubusercontent.com`, or install tgk yourself.
-- **"click to load"**: the view is from an earlier session. Opening it runs it again. Changes made with `tgk_update` aren't replayed, so a chart goes back to how it was first shown.
+- **"click to load"**: the view is from an earlier session. Opening it runs it again. Changes made with `tgk_update` aren't replayed, so a view goes back to what it first showed.
 
 ## Development
 

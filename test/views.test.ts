@@ -872,3 +872,33 @@ test("the model can look at a view without changing it", async () => {
   const ops = requests().map(({ op }) => op);
   assert.deepEqual([ops.includes("update"), ops.includes("snapshot")], [false, true]);
 });
+
+test("other content takes a view's place, and what was there comes back if it fails", async () => {
+  const { views, host, requests } = setup();
+  const view = await showChart({ views, host });
+  const change = (input: object) =>
+    update(host, { view: view.id, ...input }, undefined, tuiContext);
+  const opened = () =>
+    requests()
+      .filter(({ op }) => op === "open")
+      .map(({ spec }) => Object.keys(spec)[0]);
+  await change({ option: { n: 1 } });
+  await assert.rejects(change({ svg: "<svg/>", reload: true }), /pass nothing else/);
+  await assert.rejects(change({ svg: "<svg/>", html: "x" }), /only one thing/);
+  await assert.rejects(change({ image: "missing.png" }), /the Image: No such file\n.*did before/);
+  await until(() => requests().at(-1).op === "ack" && opened().length === 3);
+  assert.deepEqual([view.kind, view.status, view.failure], ["chart", "live", undefined]);
+  // The chart's earlier change is made again.
+  assert.equal(requests().filter(({ op }) => op === "update").length, 2);
+
+  assert.match(textOf(await change({ svg: "<svg><title>Flow</title></svg>" })), /^Updated inline/);
+  assert.deepEqual([view.kind, view.title, view.updates], ["svg", "Flow", []]);
+  const { content } = await change({ html: "<script>throw 1</script>" });
+  assert.match(textOf({ content }), /boom/);
+  assert.deepEqual([view.kind, view.title], ["html", "Flow"]);
+  assert.deepEqual(opened(), ["chart", "image", "chart", "svg", "html"]);
+  views.freeze(view);
+  await views.run(view);
+  await until(() => opened().length === 6);
+  assert.equal(opened().at(-1), "html");
+});

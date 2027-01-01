@@ -103,6 +103,9 @@ export const updateParameters = Type.Object({
       },
     ),
   ),
+  html: Type.Optional(Type.String({ description: "Show this HTML document instead." })),
+  svg: Type.Optional(Type.String({ description: "Show this SVG instead." })),
+  image: Type.Optional(Type.String({ description: "Show this image file instead." })),
   url: Type.Optional(Type.String({ description: "Pages: go to this URL." })),
   reload: Type.Optional(Type.Boolean({ description: "Pages: reload." })),
   look: Type.Optional(
@@ -181,10 +184,30 @@ export async function update(
   const view = find(host, input.view);
   const chart = input.option !== undefined || input.append !== undefined;
   const page = input.url !== undefined || input.reload === true;
-  if (!chart && !page && input.look !== true) {
+  const { html, svg, image } = input;
+  const other = html !== undefined || svg !== undefined || image !== undefined;
+  if (!chart && !page && !other && input.look !== true) {
     throw new Error(
-      "Nothing to update. Pass option or append for a chart, url or reload for a page, or look to see the view.",
+      "Nothing to update. Pass option or append for a chart, url or reload for a page, html, svg or image to show that instead, or look to see the view.",
     );
+  }
+  if (other) {
+    if (chart || page) {
+      throw new Error(
+        "html, svg and image replace the whole view, so pass nothing else with them.",
+      );
+    }
+    const wanted = wantedFrom({ html, svg, image }, ctx.cwd);
+    await approve(host, wanted, signal, ctx);
+    return views.using(view, async () => {
+      const outcome = await views.replace(view, wanted, signal);
+      if (outcome.failed !== undefined && view.status !== "closed") {
+        throw new Error(
+          `${failure(KIND_NAMES[wanted.kind], outcome)}\nThe view shows what it did before.`,
+        );
+      }
+      return answer(host, view, outcome, input.look === true, signal, ctx, "Updated");
+    });
   }
   if (chart && view.kind !== "chart") {
     throw new Error(
@@ -301,6 +324,13 @@ async function approve(
   }
 }
 
+function failure(kind: string, { failed, errors }: Outcome): string {
+  const others = errors.filter((error) => error !== failed);
+  return [`Couldn't show the ${kind}: ${failed}`, ...others.map((error) => `- ${error}`)].join(
+    "\n",
+  );
+}
+
 async function answer(
   host: Host,
   view: View,
@@ -313,12 +343,7 @@ async function answer(
   const { views } = host;
   const kind = KIND_NAMES[view.kind];
   if (outcome.failed !== undefined) {
-    const errors = outcome.errors.filter((error) => error !== outcome.failed);
-    throw new Error(
-      [`Couldn't show the ${kind}: ${outcome.failed}`, ...errors.map((error) => `- ${error}`)].join(
-        "\n",
-      ),
-    );
+    throw new Error(failure(kind, outcome));
   }
   const inTerminal = ctx.mode === "tui";
   const pictured = look || !inTerminal;
