@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.5] - 2027-01-01
 
 - Images, SVGs and local pages show their file again when it changes. If several views show the same file, only the newest follows it.
 - The model can replace HTML, an SVG or an image in place, instead of adding another view for each draft. If the new one can't be shown, the old one comes back.
