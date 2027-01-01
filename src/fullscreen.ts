@@ -46,6 +46,7 @@ export class FullScreen implements Component {
   readonly #screen: Screen;
   readonly #theme: Theme;
   readonly #close: () => void;
+  readonly #question: () => string | undefined;
   readonly #browse: (url: string) => Promise<string>;
   readonly #ownsMouse: boolean;
   #ignoreMouse: (() => void) | undefined;
@@ -76,6 +77,8 @@ export class FullScreen implements Component {
     screen: Screen;
     theme: Theme;
     close: () => void;
+    /** What the user will be asked after leaving, if anything. */
+    question: () => string | undefined;
     /** Opens an address in the user's own browser, and resolves with what to tell them. */
     browse: (url: string) => Promise<string>;
   }) {
@@ -84,6 +87,7 @@ export class FullScreen implements Component {
     this.#screen = options.screen;
     this.#theme = options.theme;
     this.#close = options.close;
+    this.#question = options.question;
     this.#browse = options.browse;
     this.#ownsMouse = options.screen.tui?.mode === "regular";
     this.#pixels = this.#ownsMouse && reportsPixels(options.screen);
@@ -251,6 +255,12 @@ export class FullScreen implements Component {
     }
     if (menu !== undefined) {
       return pad(this.#menuBar(menu, width, row), width);
+    }
+    const question = this.#question();
+    if (question !== undefined) {
+      const rest = "  Esc to answer";
+      const message = truncateToWidth(question, Math.max(0, width - rest.length), "…");
+      return pad(theme.fg("warning", message + rest), width);
     }
     if (failure !== undefined) {
       return pad(theme.fg("error", `✗ ${printable(failure)}  Esc to return`), width);

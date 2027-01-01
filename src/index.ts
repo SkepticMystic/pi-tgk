@@ -69,8 +69,10 @@ export default function tgk(pi: ExtensionAPI): void {
   let background: string | null = config.background || null;
   let found: Found | undefined;
   let closing = false;
-  /** The view that is full screen, and how to leave it. */
-  let shown: { view: View; close?: () => void } | undefined;
+  /** The view that is full screen, how to leave it, and when the user has. */
+  let shown: { view: View; left: Promise<void>; close?: () => void } | undefined;
+  /** Questions for the user that wait until then. */
+  const waiting = new Set<{ question: string }>();
 
   const copy = (text: string) => void copyToClipboard(text).catch(() => undefined);
   const views = new Views({
@@ -116,6 +118,19 @@ export default function tgk(pi: ExtensionAPI): void {
     approved: false,
     canDraw: () => screen.canDraw,
     onApproved: () => replies.retry(),
+    uncovered: async (question, signal) => {
+      // Calls made at the same time can ask the same thing.
+      const entry = { question };
+      while (shown !== undefined && !signal?.aborted) {
+        const aborted = Promise.withResolvers<void>();
+        signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+        waiting.add(entry);
+        screen.redraw();
+        await Promise.race([shown.left, aborted.promise]);
+        waiting.delete(entry);
+        screen.redraw();
+      }
+    },
     dismiss: (view) => {
       if (shown?.view === view) {
         shown.close?.();
@@ -136,18 +151,20 @@ export default function tgk(pi: ExtensionAPI): void {
       );
       return;
     }
-    shown = { view };
+    const { promise: left, resolve: leftNow } = Promise.withResolvers<void>();
+    shown = { view, left };
     try {
       await context.ui.custom<void>(
         (_tui, theme, _keys, done) => {
           const leave = () => done();
-          shown = { view, close: leave };
+          shown = { view, left, close: leave };
           return new FullScreen({
             view,
             views,
             screen,
             theme,
             close: leave,
+            question: () => [...waiting][0]?.question,
             browse: (url) => browse(url, screen.graphics.remote, copy),
           });
         },
@@ -158,6 +175,7 @@ export default function tgk(pi: ExtensionAPI): void {
       );
     } finally {
       shown = undefined;
+      leftNow();
       screen.redraw();
     }
   };

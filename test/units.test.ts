@@ -436,6 +436,7 @@ function fullScreen(view: object, screen: object = {}) {
     close() {
       closed = true;
     },
+    question: () => undefined,
     browse: async (url: string) => `opened ${url}`,
   } as never);
   const footer = () => component.render(80).at(-1)!;

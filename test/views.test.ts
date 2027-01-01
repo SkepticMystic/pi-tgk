@@ -54,6 +54,7 @@ function setup({ draws = true, liveViews = 6 } = {}) {
     approved: false,
     canDraw: () => screen.canDraw,
     onApproved: () => {},
+    uncovered: async () => {},
     dismiss: () => {},
     onClosed: () => {},
     progress: new Set(),

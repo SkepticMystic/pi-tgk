@@ -134,6 +134,8 @@ export type Host = {
   approved: boolean;
   /** Called when they do. */
   onApproved: () => void;
+  /** Waits until no view is full screen, and meanwhile shows the question there. */
+  uncovered: (question: string, signal: AbortSignal | undefined) => Promise<void>;
   /** Leaves full screen if this view is there. */
   dismiss: (view: View) => void;
   /** Called when a view is closed, to remember it in the session. */
@@ -310,8 +312,11 @@ async function approve(
     );
   }
   const what = printable(url ?? wanted.title ?? KIND_NAMES[wanted.kind]);
+  const question = `Show ${KIND_NAMES[wanted.kind].toLowerCase()}: ${what}?`;
+  // A full-screen view would cover the question, which still gets the keys: typing in a page could answer it.
+  await host.uncovered(question, signal);
   const choice = await ctx.ui.select(
-    `Show ${KIND_NAMES[wanted.kind].toLowerCase()}: ${what}?`,
+    question,
     ["Show", "Show, and stop asking this session", "Don't show"],
     { signal },
   );

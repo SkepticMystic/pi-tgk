@@ -254,6 +254,37 @@ test("full screen forwards input, answers dialogs, and leaves cleanly", async ()
   assert.ok(sent("reload"));
 });
 
+test("a question waits until the user leaves full screen, and says so there", async () => {
+  const pi = await load();
+  const args = { html: "<p>x</p>" };
+  pi.draw(await pi.show(args), args).handleMouse!(click);
+  const { component } = pi.overlay()!;
+  // The stand-in renderer opens a prompt, which comes first.
+  await until(() => component.render(100).at(-1)!.includes("Name?"));
+  component.handleInput!("\r");
+  const asked: string[] = [];
+  pi.ctx.ui.select = async (title: string, options: string[], { signal }: any = {}) => {
+    if (signal?.aborted) return undefined;
+    asked.push(title);
+    return options[0];
+  };
+  const url = "http://example.com/";
+  const cancelled = new AbortController();
+  const [first, second] = [new AbortController().signal, cancelled.signal].map((signal) =>
+    pi.tools.get("tgk_show").execute("id", { url }, signal, undefined, pi.ctx),
+  );
+  const refused = assert.rejects(second, /Cancelled/);
+  await until(() => component.render(100).at(-1)!.includes(`${url}?  Esc to answer`));
+  cancelled.abort();
+  await refused;
+  component.handleInput!("\r");
+  assert.match(component.render(100).at(-1)!, /Esc to answer/);
+  assert.deepEqual(asked, []);
+  component.handleInput!("\x1b");
+  await first;
+  assert.deepEqual(asked, [`Show page: ${url}?`]);
+});
+
 test("closing with a dialog open answers it, so the page can carry on", async () => {
   const pi = await load();
   const args = { chart: {} };
