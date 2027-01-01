@@ -218,7 +218,8 @@ export class FullScreen implements Component {
       { label: "forward ›", color: forward ? undefined : "dim", press: () => this.#history(1) },
       {
         label: loading ? "✕ stop" : "⟳ reload",
-        press: () => this.#views.input(view, { op: loading ? "stop" : "reload" }),
+        press: () =>
+          loading ? this.#views.input(view, { op: "stop" }) : this.#views.reloadForUser(view),
       },
     ];
     const after: Button[] = [
@@ -456,7 +457,7 @@ export class FullScreen implements Component {
     } else if (alt && (key === "left" || key === "right")) {
       this.#history(key === "left" ? -1 : 1);
     } else if (key === "f5" || (ctrl && key === "r")) {
-      this.#views.input(this.#view, { op: "reload" });
+      this.#views.reloadForUser(this.#view);
     } else if (ctrl && ["=", "+", "-", "0"].includes(key)) {
       this.#zoom(key === "0" ? 0 : key === "-" ? -1 : 1);
     } else {

@@ -245,19 +245,19 @@ export async function update(
   };
   return views.using(view, async () => {
     await views.run(view, signal);
-    await views.settle(view, signal);
-    if (!page && (await views.refresh(view))) {
+    if (!page) {
       // The model may have changed the file just now, and means to see that.
-      await views.settle(view, signal);
+      await views.refresh(view);
     }
+    const outcome = await views.settle(view, signal);
     if (signal?.aborted) {
       throw new Error("Cancelled.");
     }
     if (!chart && !page) {
-      return answer(host, view, await views.settle(view, signal), true, signal, ctx, "Shown");
+      return answer(host, view, outcome, true, signal, ctx, "Shown");
     }
-    const outcome = await views.change(view, make, signal);
-    return answer(host, view, outcome, input.look === true, signal, ctx, "Updated");
+    const changed = await views.change(view, make, signal);
+    return answer(host, view, changed, input.look === true, signal, ctx, "Updated");
   });
 }
 

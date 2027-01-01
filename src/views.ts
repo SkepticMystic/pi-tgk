@@ -182,6 +182,8 @@ export class Views {
   #sweeper: NodeJS.Timeout | undefined;
   #tracker: NodeJS.Timeout | undefined;
   #follower: NodeJS.Timeout | undefined;
+  /** The files are being looked at, which can take long on a network drive. */
+  #following = false;
   #cell = { width: 16, height: 34 };
   /** Why the browser engine is unavailable, without which nothing can be shown. Undefined when nothing is wrong. */
   engineProblem: string | undefined;
@@ -394,7 +396,7 @@ export class Views {
     this.#limitLive();
     this.#sweeper ??= setInterval(() => this.sweep(), SWEEP_MS).unref();
     this.#tracker ??= setInterval(() => this.track(), TRACK_MS).unref();
-    this.#follower ??= setInterval(() => void this.followFiles(), FOLLOW_MS).unref();
+    this.#follower ??= setInterval(() => void this.#followOnce(), FOLLOW_MS).unref();
     this.#screen.redraw();
   }
 
@@ -446,6 +448,11 @@ export class Views {
   #follow(view: View): void {
     view.follows = fileOf(view.spec) !== undefined;
     view.followed = ++this.#lastFollowed;
+    this.#noteVersion(view);
+  }
+
+  /** Notes that a view is about to read its file, so that only later changes count. */
+  #noteVersion(view: View): void {
     view.fileVersion = fileVersion(view.spec);
     view.changing = undefined;
   }
@@ -461,10 +468,29 @@ export class Views {
     );
   }
 
-  /** Looks for changes to the files that views show. Asking is enough, and works on every file system. */
+  /** Follows files, unless that is still going on. */
+  async #followOnce(): Promise<void> {
+    if (this.#following) {
+      return;
+    }
+    this.#following = true;
+    try {
+      await this.followFiles();
+    } finally {
+      this.#following = false;
+    }
+  }
+
+  /**
+   * Looks for changes to the files that views show. Asking is enough, and works on every file system. It asks for one
+   * at a time: a drive that doesn't answer holds up a thread for each, and Node has only four for all of pi.
+   */
   async followFiles(now = Date.now()): Promise<void> {
-    const views = [...this.#views.values()].filter((view) => view.busy === 0);
-    await Promise.all(views.map((view) => this.refresh(view, now)));
+    for (const view of this.#views.values()) {
+      if (view.busy === 0) {
+        await this.refresh(view, now);
+      }
+    }
   }
 
   /**
@@ -596,6 +622,12 @@ export class Views {
 
   reload(view: View): void {
     this.#follow(view);
+    this.input(view, { op: "reload" });
+  }
+
+  /** Reloads a page for the user. If a newer view follows the same file, it goes on doing that. */
+  reloadForUser(view: View): void {
+    this.#noteVersion(view);
     this.input(view, { op: "reload" });
   }
 
@@ -1215,6 +1247,9 @@ export class Views {
         view.open = false;
         view.status = view.ready ? "still" : "failed";
         view.failure = view.ready ? undefined : why;
+        if (view.failure !== undefined) {
+          this.#problem(view, why);
+        }
         view.dialog = view.menu = undefined;
         view.hover = why;
         this.onChange(view);

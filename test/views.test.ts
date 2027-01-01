@@ -1024,6 +1024,41 @@ test("the model can look at a view without changing it", async () => {
   assert.deepEqual([ops.includes("update"), ops.includes("snapshot")], [false, true]);
 });
 
+test("looking at a view that never finishes loading waits for it only once", async () => {
+  const { views, host } = setup();
+  const view = await showChart({ views, host });
+  const settle = vi
+    .spyOn(views, "settle")
+    .mockResolvedValue({ ready: false, failed: undefined, errors: [] });
+  const result = await update(host, { view: view.id, look: true }, undefined, tuiContext);
+  assert.match(textOf(result), /still loading/);
+  assert.equal(settle.mock.calls.length, 1);
+});
+
+test("files on a drive that doesn't answer are asked for once, not again and again", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const { views, host } = setup();
+    const { write, ctx } = workspace();
+    write("a.png", "1");
+    write("b.png", "1");
+    await showView(host, { image: "a.png" }, ctx);
+    await showView(host, { image: "b.png" }, ctx);
+    const { promise: stalled, resolve: answers } = Promise.withResolvers<boolean>();
+    const refresh = vi.spyOn(views, "refresh").mockReturnValue(stalled);
+    vi.advanceTimersByTime(5000);
+    assert.equal(refresh.mock.calls.length, 1);
+    answers(false);
+    await until(() => refresh.mock.calls.length === 2);
+    // Both have been looked at, so the next time starts over.
+    await new Promise(setImmediate);
+    vi.advanceTimersByTime(500);
+    await until(() => refresh.mock.calls.length === 4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("other content takes a view's place, and what was there comes back if it fails", async () => {
   const { views, host, requests } = setup();
   const view = await showChart({ views, host });
@@ -1182,6 +1217,30 @@ test("a local page reloads when its file changes, unless the user has left it", 
   await views.followFiles(later());
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(reloads(), 2);
+  // Nor is one by the user.
+  write("page.html", "fifth");
+  views.reloadForUser(view);
+  await until(() => reloads() === 3);
+  await views.followFiles(later());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(reloads(), 3);
+});
+
+test("a reload by the user doesn't make an older view follow the file", async () => {
+  const { views, host, requests } = setup();
+  const { write, ctx } = workspace();
+  write("page.html", "1");
+  const older = await showView(host, { url: "page.html" }, ctx);
+  const newer = await showView(host, { url: "page.html" }, ctx);
+  const reloaded = () =>
+    requests()
+      .filter(({ op }) => op === "reload")
+      .map(({ view }) => view);
+  views.reloadForUser(older);
+  write("page.html", "two");
+  await views.followFiles(later());
+  await until(() => reloaded().length === 2);
+  assert.deepEqual(reloaded(), [older.id, newer.id]);
 });
 
 test("a resting view wakes when its file changes", async () => {

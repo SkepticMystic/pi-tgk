@@ -759,6 +759,18 @@ test("the model hears of charts in its replies that fail, but not of older ones 
   assert.doesNotMatch(news, /mine/);
 });
 
+test("the model hears that the renderer died before a view in its reply was up", async () => {
+  const pi = await load();
+  pi.reply('```tgk\n{"url":"http://localhost/crash"}\n```');
+  let news: string | undefined;
+  await until(() => {
+    void pi.news().then((more) => (news ??= more));
+    return news !== undefined;
+  });
+  assert.match(news!, /Page "localhost" \(view r[0-9a-f]+\): The tgk renderer exited with code 3/);
+  assert.equal(await pi.news(), undefined);
+});
+
 test("other extensions hear what the user does in a full-screen view, and nothing it makes up", async () => {
   const pi = await load();
   const args = { html: "<button>acts</button>", title: "Pick" };
