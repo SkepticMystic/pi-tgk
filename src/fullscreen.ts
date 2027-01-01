@@ -283,11 +283,8 @@ export class FullScreen implements Component {
               { label: "[ Enter: OK ]", ...accept },
               { label: "[ Esc: Cancel ]", press: () => this.#answer(dialog, false) },
             ];
-      const message = truncateToWidth(
-        printable(dialog.message),
-        Math.max(0, width - visibleWidth(answer) - sizeOf(buttons)),
-        "…",
-      );
+      const room = width - visibleWidth(answer) - sizeOf(buttons);
+      const message = cut(printable(dialog.message), room);
       const at = visibleWidth(message + answer);
       return pad(theme.fg("warning", message) + answer + this.#place(buttons, at, row), width);
     }
@@ -297,7 +294,7 @@ export class FullScreen implements Component {
     const question = this.#question();
     if (question !== undefined) {
       const rest = "  Esc to answer";
-      const message = truncateToWidth(question, Math.max(0, width - rest.length), "…");
+      const message = cut(question, width - rest.length);
       return pad(theme.fg("warning", message + rest), width);
     }
     if (failure !== undefined) {
@@ -308,11 +305,7 @@ export class FullScreen implements Component {
     }
     if (problems > 0) {
       const rest = " · Esc to return";
-      const message = truncateToWidth(
-        `✗ ${printable(errors.at(-1) ?? "")}`,
-        Math.max(0, width - rest.length),
-        "…",
-      );
+      const message = cut(`✗ ${printable(errors.at(-1) ?? "")}`, width - rest.length);
       return pad(`${theme.fg("error", message)}${theme.fg("dim", rest)}`, width);
     }
     const scale =
@@ -643,6 +636,11 @@ export function keyFrom(data: string): Key | undefined {
 /** The room that buttons take, with the space after each. */
 function sizeOf(buttons: Button[]): number {
   return buttons.reduce((sum, { label }) => sum + visibleWidth(label) + 2, 0);
+}
+
+/** Shortens text to the room that the rest of its line leaves, if any. */
+function cut(text: string, room: number): string {
+  return truncateToWidth(text, Math.max(0, room), "…");
 }
 
 function pad(text: string, width: number): string {

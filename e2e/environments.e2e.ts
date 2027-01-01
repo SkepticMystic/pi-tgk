@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -21,8 +21,19 @@ import {
   YELLOW,
 } from "./driver.ts";
 import { openPage, page } from "./page.ts";
-import { Shot } from "./shot.ts";
-import { call, enlarged, saved, shownView, solid } from "./steps.ts";
+import {
+  back,
+  call,
+  enlarge,
+  enlarged,
+  feedLine,
+  onDisk,
+  piOf,
+  recolored,
+  RESTLESS,
+  shownView,
+  solid,
+} from "./steps.ts";
 
 const exec = promisify(execFile);
 
@@ -30,12 +41,6 @@ const exec = promisify(execFile);
 async function showBar(pi: Session, more: object = {}): Promise<Box> {
   await pi.ask("chart it", { tools: [["tgk_show", { chart: bars(RED, [100]), ...more }]] });
   return pi.sees(RED);
-}
-
-/** Opens the latest view full screen with the shortcut. */
-async function enlarge(pi: Session, color: string, inline: Box): Promise<Box> {
-  await pi.key("ctrl+alt+g");
-  return enlarged(pi, color, inline);
 }
 
 const settings = (pi: Session, config: object) =>
@@ -94,19 +99,14 @@ test("a chart that changed while tmux showed another window is up to date on ret
 }) => {
   const pi = await launch({ terminal: "ghostty", via: "tmux" });
   const feed = join(pi.work, "data.ndjson");
-  const line = (color: string) => `${JSON.stringify({ series: [{ itemStyle: { color } }] })}\n`;
-  await writeFile(feed, line(RED));
+  await writeFile(feed, feedLine(RED));
   await showBar(pi, { feed: "data.ndjson" });
   const view = await shownView(pi);
   await pi.tmux("new-window", "sleep 1000");
   await pi.gone(RED);
-  await appendFile(feed, line(GREEN));
+  await appendFile(feed, feedLine(GREEN));
   // The renderer saves a picture a moment after it has sent it, so by then tmux has it.
-  await until("the chart to change", async () => {
-    const name = (await saved(pi, view)).find((file) => file.endsWith(".png"));
-    if (name === undefined) return false;
-    return (await Shot.from(await readFile(join(pi.agent, "tgk/posters", name)))).box(GREEN);
-  });
+  await onDisk(pi, view, GREEN);
   await pi.tmux("last-window");
   // What comes first counts: a later frame could make up for one that was lost.
   const first = await pi.until("the chart", (shot) =>
@@ -188,12 +188,7 @@ describe.for<{ name: string; options: Options }>([
     const pi = await launch(options);
     await showBar(pi);
     await pi.ask("make it green", {
-      tools: [
-        [
-          "tgk_update",
-          { view: await shownView(pi), option: { series: [{ itemStyle: { color: GREEN } }] } },
-        ],
-      ],
+      tools: [["tgk_update", { view: await shownView(pi), option: recolored(GREEN) }]],
     });
     await pi.sees(GREEN);
     await pi.gone(RED);
@@ -287,13 +282,7 @@ test.for<[string, Options]>([
   "quitting while a page moves leaves nothing behind at the prompt in %s",
   async ([, setup], { launch }) => {
     const pi = await launch({ ...setup, terminal: "kitty", shell: true });
-    const script = `const { style } = document.documentElement;
-      const draw = (count) => {
-        style.background = count % 2 === 0 ? "${RED}" : "#ff2044";
-        requestAnimationFrame(() => draw(count + 1));
-      };
-      draw(0);`;
-    await call(pi, ["tgk_show", { html: solid(RED, `<script>${script}</script>`), height: 6 }]);
+    await call(pi, ["tgk_show", { html: RESTLESS, height: 6 }]);
     await pi.sees(RED);
     assert.equal(await pi.quit(), 0);
     // Terminals answer pi's questions, and an answer that comes too late is typed into the shell.
@@ -308,10 +297,8 @@ test("when pi is terminated with a view full screen, the shell gets its mouse ba
 }) => {
   const pi = await launch({ terminal: "kitty", mode: "regular", shell: true });
   const box = await enlarge(pi, RED, await showBar(pi));
-  const [renderer] = await pi.renderers();
-  const running = await family(renderer!);
-  const { stdout: parent } = await exec("ps", ["-o", "ppid=", "-p", String(renderer)]);
-  process.kill(Number(parent), "SIGTERM");
+  const running = await family(...(await pi.renderers()));
+  process.kill(await piOf(pi), "SIGTERM");
   await pi.ended();
   await ended(running);
   // What the terminal reports about the mouse would be shown as text.
@@ -329,15 +316,7 @@ test("after the renderer is killed, pictures stay, and opening a view starts it 
 }) => {
   const pi = await launch({ terminal: "kitty" });
   const inline = await showBar(pi);
-  await pi.ask("make it green", {
-    tools: [
-      [
-        "tgk_update",
-        { view: await shownView(pi), option: { series: [{ itemStyle: { color: GREEN } }] } },
-      ],
-    ],
-  });
-  await until("the update to end", () => pi.model.requests.length === 4);
+  await call(pi, ["tgk_update", { view: await shownView(pi), option: recolored(GREEN) }]);
   await pi.sees(GREEN);
 
   const first = await pi.renderers();
@@ -350,7 +329,7 @@ test("after the renderer is killed, pictures stay, and opening a view starts it 
   process.kill(second[0]!, "SIGKILL");
   await pi.reads("The tgk renderer was terminated (SIGKILL)");
   await pi.key("Escape");
-  await pi.until("the transcript", (shot) => shot.box(GREEN)?.height === inline.height);
+  await back(pi, GREEN, inline);
   await enlarge(pi, GREEN, inline);
 });
 
@@ -476,7 +455,7 @@ test("the shortcut can be changed or turned off, and /reload applies that", asyn
   await pi.key("ctrl+alt+y");
   await enlarged(pi, RED, inline);
   await pi.key("Escape");
-  await pi.until("the transcript", (shot) => shot.box(RED)?.height === inline.height);
+  await back(pi, RED, inline);
   await settings(pi, { shortcut: "" });
   await pi.enter("/reload");
   await pi.reads("/tgk open to load");

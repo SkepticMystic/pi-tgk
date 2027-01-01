@@ -1,29 +1,14 @@
 // What happens to views over time: when they're out of sight, out of use, or from an earlier session.
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { bars, BLUE, GREEN, PINK, RED, type Session, test, until } from "./driver.ts";
+import { bars, BLUE, GREEN, PINK, RED, test, until } from "./driver.ts";
 import { Shot } from "./shot.ts";
-import { browsers, call, enlarged, lighten, saved, solid } from "./steps.ts";
+import { browsers, call, enlarge, enlarged, lighten, onDisk, recolored, solid } from "./steps.ts";
 
 /** Enough to push everything before it off the screen. */
 const LONG = Array.from({ length: 40 }, (_, index) => `Line ${index}.`).join("\n\n");
 const MIDDLE = { x: 640, y: 300 };
-
-/** Waits until the saved picture of a view has this color. The renderer writes it once the view has been still. */
-async function onDisk(pi: Session, view: string, color: string): Promise<void> {
-  await until(`a ${color} picture of ${view} on disk`, async () => {
-    for (const name of await saved(pi, view)) {
-      const picture = await readFile(join(pi.agent, "tgk/posters", name));
-      // It may be half written.
-      const shot = await Shot.from(picture).catch(() => undefined);
-      if (shot?.box(color) !== undefined) return true;
-    }
-    return false;
-  });
-}
 
 test("a resumed session shows its last pictures, and runs a view only when it's opened", async ({
   launch,
@@ -37,7 +22,7 @@ test("a resumed session shows its last pictures, and runs a view only when it's 
   const [kept, closed] = shown.views;
   await call(
     earlier,
-    ["tgk_update", { view: kept, option: { series: [{ itemStyle: { color: BLUE } }] } }],
+    ["tgk_update", { view: kept, option: recolored(BLUE) }],
     ["tgk_close", { view: closed }],
   );
   const block = JSON.stringify({ chart: bars(PINK, [100]), height: 6 });
@@ -74,8 +59,7 @@ test("in regular mode, the shortcut loads a chart from an earlier session", asyn
   const pi = await launch({ mode: "regular", after: earlier, args: ["--continue"] });
   const inline = await pi.sees(RED);
   assert.deepEqual(await pi.renderers(), []);
-  await pi.key("ctrl+alt+g");
-  await enlarged(pi, RED, inline);
+  await enlarge(pi, RED, inline);
 });
 
 test("past the limit on live views, the oldest stops and keeps its picture", async ({ launch }) => {

@@ -10,7 +10,7 @@ import { Card } from "../src/card.ts";
 import { placeholderRows } from "../src/kitty.ts";
 import { Renderer } from "../src/renderer.ts";
 import { Screen } from "../src/screen.ts";
-import { wantedFrom } from "../src/specs.ts";
+import { type ShowInput, wantedFrom } from "../src/specs.ts";
 import { attachLooks, close, type Host, lateErrors, show, update } from "../src/tools.ts";
 import { Views } from "../src/views.ts";
 
@@ -87,8 +87,9 @@ const theme = {
   fg: (_color: string, text: string) => text,
   bold: (text: string) => text,
 } as never;
-const showChart = async ({ views, host }: { views: Views; host: Host }) =>
-  views.get((await show(host, { chart: {} }, undefined, undefined, tuiContext)).details.view!)!;
+const showView = async (host: Host, input: ShowInput, context = tuiContext) =>
+  host.views.get((await show(host, input, undefined, undefined, context)).details.view!)!;
+const showChart = ({ host }: { views: Views; host: Host }) => showView(host, { chart: {} });
 const until = async (done: () => boolean) => {
   for (let tries = 0; !done(); tries += 1) {
     assert.ok(tries < 200, "timed out");
@@ -936,8 +937,7 @@ test("the model hears of errors in HTML, but not in a remote page it led to", as
     ["https://example.com/", false],
     ["about:srcdoc", true],
   ] as const) {
-    const { details } = await show(host, { html: "x" }, undefined, undefined, tuiContext);
-    const view = views.get(details.view!)!;
+    const view = await showView(host, { html: "x" });
     view.page.url = url;
     views.input(view, { op: "key", key: "x" });
     await until(() => view.problems === 1);
@@ -1055,9 +1055,8 @@ test("other content takes a view's place, and what was there comes back if it fa
 });
 
 test("another draft of HTML keeps the zoom, and nothing else takes it over", async () => {
-  const { views, host, requests } = setup();
-  const { details } = await show(host, { html: "one", zoom: 2 }, undefined, undefined, tuiContext);
-  const view = views.get(details.view!)!;
+  const { host, requests } = setup();
+  const view = await showView(host, { html: "one", zoom: 2 });
   const change = (input: object) =>
     update(host, { view: view.id, ...input }, undefined, tuiContext);
   const zooms = () =>
@@ -1079,8 +1078,7 @@ test("a view shows its file again when that changes, but not if it's gone", asyn
   const { write, remove, ctx } = workspace();
   const opened = () => requests().filter(({ op }) => op === "open").length;
   write("plot.png", "1");
-  const { details } = await show(host, { image: "plot.png" }, undefined, undefined, ctx);
-  const view = views.get(details.view!)!;
+  const view = await showView(host, { image: "plot.png" }, ctx);
   await views.followFiles(later());
   write("plot.png", "two");
   // Somebody may still be writing it.
@@ -1104,8 +1102,7 @@ test("only the newest view of a file follows it, and only until it's stopped", a
   const { views, host, requests } = setup();
   const { write, ctx } = workspace();
   write("plot.png", "1");
-  const add = async () =>
-    views.get((await show(host, { image: "plot.png" }, undefined, undefined, ctx)).details.view!)!;
+  const add = () => showView(host, { image: "plot.png" }, ctx);
   const [first, second] = [await add(), await add()];
   write("plot.png", "two");
   await views.followFiles(later());
@@ -1123,8 +1120,7 @@ test("an earlier view follows the file again once the newest is closed or shows 
   const { views, host, requests } = setup();
   const { write, ctx } = workspace();
   write("plot.png", "1");
-  const add = async () =>
-    views.get((await show(host, { image: "plot.png" }, undefined, undefined, ctx)).details.view!)!;
+  const add = () => showView(host, { image: "plot.png" }, ctx);
   const first = await add();
   const opened = () =>
     requests().filter(({ op, view }) => op === "open" && view === first.id).length;
@@ -1142,8 +1138,7 @@ test("a local page stopped by the limit on live views wakes when its file change
   const { views, host } = setup({ liveViews: 1 });
   const { write, ctx } = workspace();
   write("page.html", "1");
-  const { details } = await show(host, { url: "page.html" }, undefined, undefined, ctx);
-  const view = views.get(details.view!)!;
+  const view = await showView(host, { url: "page.html" }, ctx);
   view.usedAt -= 1000;
   const chart = await showChart({ views, host });
   assert.deepEqual([view.open, chart.open], [false, true]);
@@ -1158,9 +1153,9 @@ test("a local page given as a file address reloads too", async () => {
   const { write, path, ctx } = workspace();
   write("my page.html", "1");
   const url = `file://localhost${path("my page.html")}`;
-  const { details } = await show(host, { url }, undefined, undefined, ctx);
+  const view = await showView(host, { url }, ctx);
   // As the renderer reports it.
-  views.get(details.view!)!.page.url = pathToFileURL(path("my page.html")).href;
+  view.page.url = pathToFileURL(path("my page.html")).href;
   write("my page.html", "two");
   await views.followFiles(later());
   await until(() => requests().some(({ op }) => op === "reload"));
@@ -1170,8 +1165,7 @@ test("a local page reloads when its file changes, unless the user has left it", 
   const { views, host, requests } = setup();
   const { write, ctx } = workspace();
   write("page.html", "1");
-  const { details } = await show(host, { url: "page.html?a#b" }, undefined, undefined, ctx);
-  const view = views.get(details.view!)!;
+  const view = await showView(host, { url: "page.html?a#b" }, ctx);
   const reloads = () => requests().filter(({ op }) => op === "reload").length;
   write("page.html", "two");
   await views.followFiles(later());
@@ -1194,8 +1188,7 @@ test("a resting view wakes when its file changes", async () => {
   const { views, host } = setup();
   const { write, ctx } = workspace();
   write("plot.png", "1");
-  const { details } = await show(host, { image: "plot.png" }, undefined, undefined, ctx);
-  const view = views.get(details.view!)!;
+  const view = await showView(host, { image: "plot.png" }, ctx);
   views.sweep(Date.now() + 11 * 60_000);
   assert.deepEqual([view.open, view.status], [false, "still"]);
   write("plot.png", "two");

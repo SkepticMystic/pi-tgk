@@ -5,15 +5,12 @@ import { appendFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bars, BLUE, CYAN, GREEN, PINK, RED, test, until, YELLOW } from "./driver.ts";
 import { Shot } from "./shot.ts";
-import { call, picture, solid } from "./steps.ts";
-
-const svg = (color: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><rect width="200" height="60" fill="${color}"/></svg>`;
+import { badge, call, feedLine, picture, solid } from "./steps.ts";
 
 test("images, SVGs and pages follow their files, each in its newest view", async ({ launch }) => {
   const pi = await launch({ mode: "regular" });
   await picture(pi, "dot.png", "120x60", RED);
-  await writeFile(join(pi.work, "badge.svg"), svg(YELLOW));
+  await writeFile(join(pi.work, "badge.svg"), badge(YELLOW));
   await writeFile(join(pi.work, "page.html"), solid(CYAN));
   await call(pi, ["tgk_show", { image: "dot.png" }]);
   await call(
@@ -27,7 +24,7 @@ test("images, SVGs and pages follow their files, each in its newest view", async
   await pi.sees(CYAN);
   const requests = pi.model.requests.length;
   await picture(pi, "dot.png", "120x60", GREEN);
-  await writeFile(join(pi.work, "badge.svg"), svg(BLUE));
+  await writeFile(join(pi.work, "badge.svg"), badge(BLUE));
   await writeFile(join(pi.work, "page.html"), solid(PINK));
   const newest = await pi.sees(GREEN);
   await pi.sees(BLUE);
@@ -52,7 +49,7 @@ test("another document takes a view's place, and the old one returns if that fai
   const failed = await call(pi, ["tgk_update", { view, image: "missing.png" }]);
   assert.match(failed.text, /Couldn't show the Image: [^]*The view shows what it did before/);
   assert.deepEqual(await pi.sees(GREEN), first);
-  await call(pi, ["tgk_update", { view, svg: svg(BLUE) }]);
+  await call(pi, ["tgk_update", { view, svg: badge(BLUE) }]);
   await pi.sees(BLUE);
   await pi.gone(GREEN);
   await pi.reads("SVG · Draft");
@@ -68,7 +65,7 @@ test("the model can look at a view as it is now", async ({ launch }) => {
   ]);
   assert.equal(images.length, 0);
   const before = await pi.sees(RED);
-  await appendFile(feed, `${JSON.stringify({ series: [{ itemStyle: { color: BLUE } }] })}\n`);
+  await appendFile(feed, feedLine(BLUE));
   await pi.sees(BLUE);
   const look = await call(pi, ["tgk_update", { view: views[0], look: true }]);
   const seen = await Shot.from(look.images[0]!);

@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 export type Turn = { text?: string; tools?: Array<[name: string, args: object]> };
 type Part = { type: string; text?: string; image_url?: { url: string } };
 type Message = { role: string; content: string | Part[] | null };
-export type Request = { messages: Message[]; tools?: Array<{ function: { name: string } }> };
+type Request = { messages: Message[]; tools?: Array<{ function: { name: string } }> };
 /** What the model gets to see of its last tool calls. */
 export type Result = { text: string; images: Buffer[] };
 

@@ -11,7 +11,7 @@ import { Value } from "typebox/value";
 import { heading } from "./card.ts";
 import { placeholderRows } from "./kitty.ts";
 import type { Screen } from "./screen.ts";
-import { printable, type ShowInput, type Wanted, wantedFrom } from "./specs.ts";
+import { oneLine, type ShowInput, type Wanted, wantedFrom } from "./specs.ts";
 import { type Host, needsApproval, showParameters } from "./tools.ts";
 import type { View } from "./views.ts";
 
@@ -37,8 +37,9 @@ export class Replies {
   #refreshing = false;
   /** Whether a block was left as it is because it couldn't be drawn, or needed approval. */
   #missed = false;
-  /** What was wrong with each block that couldn't be drawn, until the model has been told. */
-  readonly #undrawn = new Map<string, string | undefined>();
+  /** The blocks that couldn't be drawn, and what was wrong with those the model hasn't been told of. */
+  readonly #failed = new Set<string>();
+  readonly #undrawn: string[] = [];
 
   constructor(options: RepliesOptions) {
     this.#options = options;
@@ -101,8 +102,9 @@ export class Replies {
     } catch (error) {
       const { message } = error as Error;
       // The model knows about those from an earlier session, which have an id.
-      if (context.messageId === undefined && !this.#undrawn.has(token.raw)) {
-        this.#undrawn.set(token.raw, message);
+      if (context.messageId === undefined && !this.#failed.has(token.raw)) {
+        this.#failed.add(token.raw);
+        this.#undrawn.push(message);
       }
       return problem(token, message, theme);
     }
@@ -133,13 +135,7 @@ export class Replies {
 
   /** What was wrong with blocks that couldn't be drawn, each only once. */
   takeUndrawn(): string[] {
-    const news = [...this.#undrawn].filter(
-      (entry): entry is [string, string] => entry[1] !== undefined,
-    );
-    for (const [block] of news) {
-      this.#undrawn.set(block, undefined);
-    }
-    return news.map(([, why]) => why);
+    return this.#undrawn.splice(0);
   }
 
   async #run(view: View): Promise<void> {
@@ -161,7 +157,7 @@ export class Replies {
     const options = { ...this.#options, view, theme };
     const cells = view.cells.inline;
     const rows = cells === undefined ? [] : placeholderRows(view.images.inline, cells, width);
-    const title = printable(view.title ?? "").replace(/\s+/g, " ");
+    const title = oneLine(view.title ?? "");
     // Two spaces at the end of a line keep the next one from joining it.
     return [heading(options, title, width, true), ...rows].map(codeSpan).join("  \n");
   }
@@ -209,7 +205,7 @@ function inputFrom(language: "echarts" | "tgk", source: string): ShowInput {
 
 /** The block as written, and what's wrong with it. */
 function problem(token: Tokens.Code, message: string, theme: Theme): string {
-  const line = `✗ ${printable(message).replace(/\s+/g, " ")}`;
+  const line = `✗ ${oneLine(message)}`;
   return `${token.raw.trimEnd()}\n\n${codeSpan(theme.fg("error", line))}`;
 }
 

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Options, RED, test, until, YELLOW } from "./driver.ts";
-import { FullPage, page, PAPER, serve } from "./page.ts";
+import { openPage, page, serve } from "./page.ts";
+import { held, release } from "./steps.ts";
 
 const modes: Options[] = [
   { terminal: "kitty", mode: "fullscreen" },
@@ -21,18 +20,13 @@ test.for(modes)(
       "/two": page("", YELLOW),
     });
     const other = `${web.url.replace("127.0.0.1", "remote.test")}/two`;
-    await pi.ask(
-      "show it",
-      { tools: [["tgk_show", { url: web.url }]] },
-      { tools: [["bash", { command: `until [ -e ${pi.home}/go ]; do sleep 0.1; done` }]] },
+    await openPage(pi, web.url, [
+      held(pi),
       { tools: [["tgk_show", { url: other }]] },
       { text: "Well." },
-    );
-    await pi.sees(PAPER);
-    await pi.key("ctrl+alt+g");
-    await FullPage.opened(pi);
+    ]);
     await pi.click(await pi.sees(RED));
-    await writeFile(join(pi.home, "go"), "");
+    await release(pi);
 
     await pi.reads(`Show page: ${other}?  Esc to answer`);
     await pi.type("abc\n");

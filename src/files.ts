@@ -15,8 +15,7 @@ export function fileOf({ image, url }: Spec): string | undefined {
 }
 
 /** Tells versions of a file apart. */
-export const versionOf = (info: Stats | undefined): string =>
-  info === undefined ? "missing" : `${info.mtimeMs} ${info.size}`;
+export const versionOf = ({ mtimeMs, size }: Stats): string => `${mtimeMs} ${size}`;
 
 /** The version of the file a view shows, or nothing if it doesn't show one. */
 export function fileVersion(spec: Spec): string {
@@ -24,6 +23,6 @@ export function fileVersion(spec: Spec): string {
   try {
     return file === undefined ? "" : versionOf(statSync(file));
   } catch {
-    return versionOf(undefined);
+    return "missing";
   }
 }

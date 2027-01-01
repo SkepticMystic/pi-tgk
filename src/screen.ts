@@ -138,19 +138,20 @@ export class Screen {
   };
   #tui: TUI | undefined;
   #stopListening: (() => void) | undefined;
-  #asked = 0;
-  #answered = 0;
-  #waiting: Array<{ number: number; resolve: (read: boolean) => void }> = [];
+  /** Until it has asked, an answer is to somebody else's question. */
+  #asked = false;
+  /** Those waiting for an answer, in the order they asked. */
+  readonly #waiting: Array<(read: boolean) => void> = [];
 
   /** `listen` must outlast the renderer behind `tui`: pi replaces that one when the user changes its mode. */
   attach(tui: TUI, listen: ExtensionUIContext["onTerminalInput"]): void {
     this.detach();
     this.#tui = tui;
     this.#stopListening = listen((data) => {
-      if (data !== ANSWER || this.#asked === 0) {
+      if (data !== ANSWER || !this.#asked) {
         return undefined;
       }
-      this.#caughtUpTo(Math.min(this.#asked, this.#answered + 1), true);
+      this.#waiting.shift()?.(true);
       return { consume: true };
     });
   }
@@ -164,7 +165,7 @@ export class Screen {
 
   /** Gives up on the answers that haven't come. */
   stopWaiting(): void {
-    this.#caughtUpTo(this.#asked, false);
+    this.#giveUp(this.#waiting.length);
   }
 
   get tui(): TUI | undefined {
@@ -246,13 +247,12 @@ export class Screen {
     if (this.graphics.mode !== "shm" || this.#tui?.terminal.kittyProtocolActive !== true) {
       return true;
     }
-    this.#asked += 1;
-    const number = this.#asked;
+    this.#asked = true;
     const { promise, resolve } = Promise.withResolvers<boolean>();
-    this.#waiting.push({ number, resolve });
+    this.#waiting.push(resolve);
     // An answer can get lost.
     const timer = setTimeout(
-      () => this.#caughtUpTo(Math.max(this.#answered, number), false),
+      () => this.#giveUp(this.#waiting.indexOf(resolve) + 1),
       ANSWER_MS,
     ).unref();
     this.#tui.terminal.write(ASK);
@@ -261,12 +261,10 @@ export class Screen {
     return read;
   }
 
-  #caughtUpTo(answered: number, read: boolean): void {
-    this.#answered = answered;
-    const ready = this.#waiting.filter(({ number }) => number <= answered);
-    this.#waiting = this.#waiting.filter(({ number }) => number > answered);
-    for (const { resolve } of ready) {
-      resolve(read);
+  /** Stops waiting for the first `count` answers. */
+  #giveUp(count: number): void {
+    for (const resolve of this.#waiting.splice(0, count)) {
+      resolve(false);
     }
   }
 }

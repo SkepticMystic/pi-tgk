@@ -6,17 +6,28 @@ import { join } from "node:path";
 import { TGK_VERSION } from "../src/install.ts";
 import { bars, BLUE, GREEN, PINK, RED, test, until } from "./driver.ts";
 import { Shot } from "./shot.ts";
-import { browsers, call, enlarged, lighten, picture, saved, solid } from "./steps.ts";
+import {
+  badge,
+  browsers,
+  call,
+  enlarge,
+  enlarged,
+  feedLine,
+  lighten,
+  picture,
+  recolored,
+  saved,
+  solid,
+} from "./steps.ts";
 
 test("pages fill the width, and SVGs and images keep their own size", async ({ launch }) => {
   const pi = await launch({ terminal: "kitty" });
   await picture(pi, "dot.png", "120x60", BLUE);
   await picture(pi, "photo.jpg", "150x40", PINK);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><title>Badge</title><rect width="200" height="60" fill="${RED}"/></svg>`;
   await call(
     pi,
     ["tgk_show", { html: solid(GREEN), title: "Front page", height: 6 }],
-    ["tgk_show", { svg }],
+    ["tgk_show", { svg: badge(RED, "<title>Badge</title>") }],
     ["tgk_show", { image: "dot.png" }],
     ["tgk_show", { image: "photo.jpg" }],
   );
@@ -91,8 +102,7 @@ test("updates change a chart where it is, and closing it takes the picture away"
   const [view] = views;
   const before = await pi.sees(RED);
 
-  const option = { series: [{ itemStyle: { color: BLUE } }] };
-  const updated = await call(pi, ["tgk_update", { view, option, look: true }]);
+  const updated = await call(pi, ["tgk_update", { view, option: recolored(BLUE), look: true }]);
   assert.match(updated.text, /Updated inline/);
   const looked = await Shot.from(updated.images[0]!);
   assert.ok(looked.box(BLUE) && !looked.box(RED), "the model sees the new color");
@@ -129,12 +139,11 @@ test("a view that was only stopped keeps its picture, and runs again when opened
 test("a chart follows its feed without the model", async ({ launch }) => {
   const pi = await launch({ mode: "regular" });
   const feed = join(pi.work, "data.ndjson");
-  const line = (color: string) => `${JSON.stringify({ series: [{ itemStyle: { color } }] })}\n`;
-  await writeFile(feed, line(GREEN));
+  await writeFile(feed, feedLine(GREEN));
   await call(pi, ["tgk_show", { chart: bars(RED, [100]), feed: "data.ndjson" }]);
   await pi.sees(GREEN);
   const requests = pi.model.requests.length;
-  await appendFile(feed, line(BLUE));
+  await appendFile(feed, feedLine(BLUE));
   await pi.sees(BLUE);
   assert.equal(pi.model.requests.length, requests);
 });
@@ -192,8 +201,7 @@ test("/tgk tells its status, and stops the renderer until a view is opened", asy
   await pi.enter("/tgk stop");
   await until("the renderer to stop", async () => (await pi.renderers()).length === 0);
   await pi.sees(RED);
-  await pi.key("ctrl+alt+g");
-  await enlarged(pi, RED, inline);
+  await enlarge(pi, RED, inline);
   assert.equal((await pi.renderers()).length, 1);
 });
 

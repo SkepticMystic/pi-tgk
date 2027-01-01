@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { bars, type Options, RED, type Session, test, until, YELLOW } from "./driver.ts";
 import { button, FullPage, openPage, page, PAPER, serve } from "./page.ts";
+import { held, release } from "./steps.ts";
 
 // In fullscreen mode, pi takes care of the mouse. In regular mode, tgk has to do it.
 const terminals: Options[] = [
@@ -34,19 +35,9 @@ async function launchWithChooser(
   return launch({ ...setup, args: ["-e", path] });
 }
 
-/** Opens a page full screen. The model calls `choose` once the file `go` exists. */
-async function openBeforeQuestion(pi: Session, url: string): Promise<FullPage> {
-  await pi.ask(
-    "show it",
-    { tools: [["tgk_show", { url }]] },
-    { tools: [["bash", { command: `until [ -e ${pi.home}/go ]; do sleep 0.1; done` }]] },
-    { tools: [["choose", {}]] },
-    { text: "Well." },
-  );
-  await pi.sees(PAPER);
-  await pi.key("ctrl+alt+g");
-  return FullPage.opened(pi);
-}
+/** Opens a page full screen. The model calls `choose` after `release`. */
+const openBeforeQuestion = (pi: Session, url: string) =>
+  openPage(pi, url, [held(pi), { tools: [["choose", {}]] }, { text: "Well." }]);
 
 test.for(terminals)(
   "the mouse works in a full-screen page, which makes way when an extension asks something, in $terminal",
@@ -81,7 +72,7 @@ test.for(terminals)(
     await until("the page to reload", () => web.visits().length === 2);
     await pi.sees(RED);
 
-    await writeFile(join(pi.home, "go"), "");
+    await release(pi);
     await pi.until(
       "the page back in place",
       (shot) => (shot.box(PAPER)?.width ?? 1e4) < full.picture.width,
@@ -144,7 +135,7 @@ test.for<Options>([
     await pi.click(await pi.sees(RED));
     await pi.type("a");
     await web.hears("a");
-    await writeFile(join(pi.home, "go"), "");
+    await release(pi);
     // As if the user were still typing.
     const asked = pi.reads("Which one?");
     let typing = true;

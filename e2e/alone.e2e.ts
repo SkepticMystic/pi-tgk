@@ -7,26 +7,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { describe } from "vite-plus/test";
 import { RED, type Session, sharedFrames, type Terminal, test, until } from "./driver.ts";
-import { solid } from "./steps.ts";
+import { piOf, RESTLESS } from "./steps.ts";
 
 const exec = promisify(execFile);
 
-// It never stops moving, so there is always a frame on its way.
-const html = solid(
-  RED,
-  `<script>
-    let count = 0;
-    const draw = () => {
-      count += 1;
-      document.documentElement.style.background = count % 2 === 0 ? "${RED}" : "#ff2044";
-      requestAnimationFrame(draw);
-    };
-    draw();
-  </script>`,
-);
-
 async function showMovingPage(pi: Session): Promise<void> {
-  await pi.ask("show it", { tools: [["tgk_show", { html }]] });
+  await pi.ask("show it", { tools: [["tgk_show", { html: RESTLESS }]] });
   await pi.sees(RED);
 }
 
@@ -49,12 +35,6 @@ async function renderers(): Promise<string[]> {
   return stdout
     .split("\n")
     .filter((line) => /\btg serve\b|\/ladybird-|tgk-ladybird-host/.test(line));
-}
-
-/** The pi that started the renderer. */
-async function piOf(session: Session): Promise<number> {
-  const [renderer] = await session.renderers();
-  return Number((await exec("ps", ["-o", "ppid=", "-p", String(renderer)])).stdout);
 }
 
 async function terminalOf(pi: Session): Promise<number> {

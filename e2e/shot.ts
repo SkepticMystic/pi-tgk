@@ -4,6 +4,8 @@ import { execFile, type ExecFileOptions } from "node:child_process";
 import type { Box } from "./driver.ts";
 
 const MAX_BYTES = 64 * 1024 * 1024;
+/** How far red, green and blue may each be from a color that still counts as the same. */
+const TOLERANCE = 10;
 
 export class Shot {
   readonly width: number;
@@ -45,7 +47,7 @@ export class Shot {
    * The smallest box around every pixel of this color, give or take a little, or undefined if there are fewer
    * than `least`. Smoothed edges don't count, so a box can be a pixel smaller than what was drawn.
    */
-  box(color: string, least = 40, tolerance = 10): Box | undefined {
+  box(color: string, least = 40): Box | undefined {
     const [red, green, blue] = Buffer.from(color.slice(1), "hex") as unknown as [
       number,
       number,
@@ -56,9 +58,9 @@ export class Shot {
     for (let y = 0, at = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1, at += 3) {
         if (
-          Math.abs(data[at]! - red) <= tolerance &&
-          Math.abs(data[at + 1]! - green) <= tolerance &&
-          Math.abs(data[at + 2]! - blue) <= tolerance
+          Math.abs(data[at]! - red) <= TOLERANCE &&
+          Math.abs(data[at + 1]! - green) <= TOLERANCE &&
+          Math.abs(data[at + 2]! - blue) <= TOLERANCE
         ) {
           count += 1;
           if (x < left) left = x;

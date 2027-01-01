@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { describe } from "vite-plus/test";
 import { bars, BLUE, CYAN, GREEN, type Options, RED, test, until } from "./driver.ts";
-import { enlarged, solid } from "./steps.ts";
-
-const exec = promisify(execFile);
+import { back, enlarge, piOf, solid } from "./steps.ts";
 
 /** `says` is what `/tgk status` has to say about the terminal, where the test can read it. */
 const setups: Array<{ name: string; options: Options; says?: string }> = [
@@ -82,13 +78,12 @@ describe.for(setups)("$name", ({ options, says }) => {
     // The card is there before the picture for the model is.
     await until("the model to get a picture", () => pi.model.result()?.images.length === 1);
 
-    await pi.key("ctrl+alt+g");
-    const full = await enlarged(pi, RED, inline);
+    const full = await enlarge(pi, RED, inline);
     await pi.move({ x: full.left + full.width - 20, y: full.y });
     await pi.sees(CYAN);
 
     await pi.key("Escape");
-    await pi.until("the chart back in place", (shot) => shot.box(RED)?.height === inline.height);
+    await back(pi, RED, inline);
     assert.equal(await pi.quit(), 0);
   });
 });
@@ -129,7 +124,7 @@ describe.for<Options>([
     await pi.drag(full, { x: full.x + 200, y: full.y + 100 });
     await pi.sees(BLUE);
     await pi.key("Escape");
-    await pi.until("the transcript", (shot) => shot.box(BLUE)?.height === inline.height);
+    await back(pi, BLUE, inline);
     // pi is told of movements only while a button is down again, as it asked for.
     const mouse = () => pi.tmux("display-message", "-p", "#{mouse_button_flag}#{mouse_all_flag}");
     assert.equal(await mouse(), "10");
@@ -140,14 +135,10 @@ describe.for<Options>([
   }) => {
     const pi = await launch({ ...options, shell: true });
     await pi.ask("chart it", { tools: [["tgk_show", { chart }]] });
-    const inline = await pi.sees(RED);
-    await pi.key("ctrl+alt+g");
-    await enlarged(pi, RED, inline);
+    await enlarge(pi, RED, await pi.sees(RED));
     const mouse = () => pi.tmux("display-message", "-p", "#{mouse_any_flag}");
     assert.equal(await mouse(), "1");
-    const [renderer] = await pi.renderers();
-    const { stdout: parent } = await exec("ps", ["-o", "ppid=", "-p", String(renderer)]);
-    process.kill(Number(parent), "SIGTERM");
+    process.kill(await piOf(pi), "SIGTERM");
     await pi.ended();
     assert.equal(await mouse(), "0");
   });

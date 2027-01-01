@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { bars, CYAN, GREEN, type Options, RED, test, until, YELLOW } from "./driver.ts";
 import type { Turn } from "./model.ts";
 import { button, FullPage, openPage, page, PAPER, serve } from "./page.ts";
-import { enlarged, shownView } from "./steps.ts";
+import { back, enlarge, held, release, shownView } from "./steps.ts";
 
 const ghostty: Options = { terminal: "ghostty", mode: "fullscreen" };
 const ghosttyRegular: Options = { terminal: "ghostty", mode: "regular" };
@@ -238,15 +238,13 @@ test.for([ghostty, ghosttyRegular, kittyRegular])(
       { text: "There." },
     );
     const inline = await pi.sees(RED);
-    await pi.key("ctrl+alt+g");
-    await enlarged(pi, RED, inline);
-    const { left, top, height } = await pi.sees(RED);
+    const { left, top, height } = await enlarge(pi, RED, inline);
     await pi.move({ x: left + 40, y: top + height - 40 });
     await pi.sees(CYAN);
     await pi.move({ x: left + 40, y: top - 10 });
     await pi.gone(CYAN);
     await pi.key("ctrl+c");
-    await pi.until("the chart back in place", (shot) => shot.box(RED)?.height === inline.height);
+    await back(pi, RED, inline);
   },
 );
 
@@ -280,16 +278,14 @@ export default (pi) => pi.events.on("tgk:action", (action) =>
     { text: "There." },
   );
   const inline = await pi.sees(RED);
-  await pi.key("ctrl+alt+g");
-  await enlarged(pi, RED, inline);
-  const { left, width, top } = await pi.sees(RED);
+  const { left, width, top } = await enlarge(pi, RED, inline);
   await pi.click({ x: left + width - 40, y: top + 40 });
   const [click] = await actions(1);
   assert.equal(click.title, "Sales");
   assert.equal(click.kind, "chart");
   assert.partialDeepStrictEqual(click.data, { type: "click", name: "b1", index: 1, value: 100 });
   await pi.key("Escape");
-  await pi.until("the chart back in place", (shot) => shot.box(RED)?.height === inline.height);
+  await back(pi, RED, inline);
 
   const web = await serve(site, {
     "/": page(button(GREEN, `console.info('tgk:action ' + JSON.stringify({ picked: 'b' }))`)),
@@ -354,17 +350,13 @@ test("pages on other machines are shown only after the user agrees", async ({ la
 test("a page that the model closes goes away while it's full screen", async ({ launch, site }) => {
   const pi = await launch(kitty);
   const web = await serve(site, { "/": page("") });
-  await pi.ask(
-    "show it",
-    { tools: [["tgk_show", { url: web.url }]] },
-    { tools: [["bash", { command: `until [ -e ${pi.home}/go ]; do sleep 0.1; done` }]] },
-  );
+  await pi.ask("show it", { tools: [["tgk_show", { url: web.url }]] }, held(pi));
   await pi.sees(PAPER);
   const view = await shownView(pi);
   await pi.key("ctrl+alt+g");
   await FullPage.opened(pi);
   pi.model.turns.push({ tools: [["tgk_close", { view }]] }, { text: "Gone." });
-  await writeFile(join(pi.home, "go"), "");
+  await release(pi);
   await pi.reads("Gone.");
   await pi.gone(PAPER);
   assert.match(await pi.text(), /closed/);

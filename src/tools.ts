@@ -11,6 +11,7 @@ import {
   isRemote,
   KIND_NAMES,
   keepsOwnSize,
+  oneLine,
   printable,
   rejectFunctionText,
   type ShowInput,
@@ -416,7 +417,7 @@ const TOLD_AT_ONCE = 3;
  * an edit. `undrawn` says what was wrong with blocks in its replies. Returns undefined if there is no news.
  */
 export function lateErrors({ views }: Host, undrawn: readonly string[] = []): string | undefined {
-  const lines = undrawn.map((why) => `- A block in your reply wasn't drawn: ${oneLine(why)}`);
+  const lines = undrawn.map((why) => `- A block in your reply wasn't drawn: ${brief(why)}`);
   for (const view of views.list()) {
     // What other people's pages log is no news to anyone. HTML can lead to one too; its own address is about:srcdoc.
     const address = view.page.url ?? view.spec.url;
@@ -424,9 +425,9 @@ export function lateErrors({ views }: Host, undrawn: readonly string[] = []): st
       continue;
     }
     const errors = untold(view);
-    const title = view.title === undefined ? "" : ` "${oneLine(view.title)}"`;
+    const title = view.title === undefined ? "" : ` "${brief(view.title)}"`;
     for (const error of errors.slice(0, TOLD_AT_ONCE)) {
-      lines.push(`- ${KIND_NAMES[view.kind]}${title} (view ${view.id}): ${oneLine(error)}`);
+      lines.push(`- ${KIND_NAMES[view.kind]}${title} (view ${view.id}): ${brief(error)}`);
     }
     if (errors.length > TOLD_AT_ONCE) {
       lines.push(`- and ${errors.length - TOLD_AT_ONCE} more in view ${view.id}`);
@@ -440,7 +441,7 @@ export function lateErrors({ views }: Host, undrawn: readonly string[] = []): st
       ].join("\n");
 }
 
-const oneLine = (text: string) => printable(text).replace(/\s+/g, " ").trim().slice(0, 300);
+const brief = (text: string) => oneLine(text).trim().slice(0, 300);
 
 let looks = 0;
 const looksIn = (cacheDirectory: string) => join(cacheDirectory, "looks");

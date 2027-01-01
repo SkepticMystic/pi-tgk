@@ -19,7 +19,6 @@ import {
   inlineCells,
   isPage,
   keepsOwnSize,
-  type Spec,
   type Wanted,
   withBodyColor,
   withClicks,
@@ -117,8 +116,6 @@ export type View = Wanted & {
   generation?: number;
   /** The renderer's own record of the changes includes some that failed. */
   tainted?: boolean;
-  /** What it was last opened with. */
-  opened?: Spec;
   /** Whether it shows its file again when that changes, if no newer view has the same file. */
   follows?: boolean;
   /** Counts up with each view that starts to follow its file, which tells the newest. 0 if it never has. */
@@ -333,11 +330,7 @@ export class Views {
    * a download finish, so the next attempt has it.
    */
   async run(view: View, signal?: AbortSignal): Promise<void> {
-    await unlessAborted(this.renderer.start(), signal);
-    if (view.status === "closed") {
-      throw new Error("It was closed.");
-    }
-    view.usedAt = view.seenAt = Date.now();
+    await this.#startFor(view, signal);
     if (view.open) {
       return;
     }
@@ -349,6 +342,15 @@ export class Views {
         ? view.cells.full
         : this.#wantInline(view),
     );
+  }
+
+  /** Starts the renderer if needed, for a view that is about to be used. */
+  async #startFor(view: View, signal?: AbortSignal): Promise<void> {
+    await unlessAborted(this.renderer.start(), signal);
+    if (view.status === "closed") {
+      throw new Error("It was closed.");
+    }
+    view.usedAt = view.seenAt = Date.now();
   }
 
   /** Opens a view in the renderer, which must be running. One that is open already starts again. */
@@ -382,14 +384,13 @@ export class Views {
       ...cells,
       activity: view.activity,
     });
-    // The renderer remembers updates when the same view reopens, but a new process has never seen them.
-    if (view.generation !== this.renderer.generation || view.opened !== view.spec) {
+    // The renderer remembers updates when a view reopens, but a new process has never seen them.
+    if (view.generation !== this.renderer.generation) {
       for (const update of view.updates) {
         this.renderer.send({ op: "update", view: view.id, update });
       }
     }
     view.generation = this.renderer.generation;
-    view.opened = view.spec;
     this.#limitLive();
     this.#sweeper ??= setInterval(() => this.sweep(), SWEEP_MS).unref();
     this.#tracker ??= setInterval(() => this.track(), TRACK_MS).unref();
@@ -400,7 +401,8 @@ export class Views {
   /** Shows something else in a view's place, with its height and zoom. If that fails, what it showed before comes back. */
   async replace(view: View, wanted: Wanted, signal?: AbortSignal): Promise<Outcome> {
     const { kind, spec, title, height, updates, told } = view;
-    const before = { kind, spec, title, height, updates, told };
+    // The renderer forgets a chart's updates once something else has its place, so they have to be sent again.
+    const before = { kind, spec, title, height, updates, told, generation: undefined };
     const zoom = isPage(kind) ? (view.page.zoom ?? spec.zoom) : undefined;
     await this.#become(
       view,
@@ -423,13 +425,10 @@ export class Views {
 
   async #become(
     view: View,
-    content: Wanted & Pick<View, "updates" | "told">,
+    content: Wanted & Pick<View, "updates" | "told" | "generation">,
     signal?: AbortSignal,
   ): Promise<void> {
-    await unlessAborted(this.renderer.start(), signal);
-    if (view.status === "closed") {
-      throw new Error("It was closed.");
-    }
+    await this.#startFor(view, signal);
     Object.assign(view, {
       ...content,
       page: {},
@@ -438,7 +437,6 @@ export class Views {
       shrunk: undefined,
       caption: undefined,
     });
-    view.usedAt = view.seenAt = Date.now();
     this.#open(view, this.#asked(view));
   }
 
@@ -465,9 +463,7 @@ export class Views {
 
   /** Looks for changes to the files that views show. Asking is enough, and works on every file system. */
   async followFiles(now = Date.now()): Promise<void> {
-    const views = [...this.#views.values()].filter(
-      (view) => view.busy === 0 && this.#isFollowing(view),
-    );
+    const views = [...this.#views.values()].filter((view) => view.busy === 0);
     await Promise.all(views.map((view) => this.refresh(view, now)));
   }
 
@@ -485,8 +481,7 @@ export class Views {
     if (view.fileVersion !== was || !this.#isFollowing(view)) {
       return false;
     }
-    const version = versionOf(info);
-    if (info === undefined || version === was) {
+    if (info === undefined || versionOf(info) === was) {
       // A file that is gone leaves its last picture.
       view.changing = undefined;
       return false;
@@ -497,7 +492,7 @@ export class Views {
         return false;
       }
     }
-    view.fileVersion = version;
+    view.fileVersion = versionOf(info);
     view.changing = undefined;
     return this.#reload(view);
   }
@@ -506,14 +501,11 @@ export class Views {
     const { spec } = view;
     if (isPage(view.kind)) {
       // The user may have followed a link to somewhere else.
-      if (plain(view.page.url ?? spec.url) !== plain(spec.url)) {
+      if (fileOf({ url: view.page.url ?? spec.url }) !== fileOf(spec)) {
         return false;
       }
       if (view.open) {
-        view.told?.clear();
-        this.#unsettle(view, view.settled ? 0 : CHANGE_MS);
-        this.#send(view, { op: "reload" });
-        this.#letThrough(view);
+        this.#alter(view, () => this.#send(view, { op: "reload" }));
         return true;
       }
     }
@@ -569,13 +561,22 @@ export class Views {
     }
   }
 
-  /** Runs `make`, which changes the view, and waits for the result. The outcome has only the errors it caused. */
-  async change(view: View, make: () => void, signal?: AbortSignal): Promise<Outcome> {
-    const { errorCount } = view;
-    const updates = view.updates.length;
+  /** Runs `make`, which changes what a view shows. From then on, errors the model has heard of are news again. */
+  #alter(view: View, make: () => void): void {
+    view.told?.clear();
     this.#unsettle(view, view.settled ? 0 : CHANGE_MS);
     make();
     this.#letThrough(view);
+  }
+
+  /**
+   * Runs `make`, which changes the view with updateChart(), reload() or navigate(), and waits for the result. The
+   * outcome has only the errors it caused.
+   */
+  async change(view: View, make: () => void, signal?: AbortSignal): Promise<Outcome> {
+    const { errorCount } = view;
+    const updates = view.updates.length;
+    this.#alter(view, make);
     const outcome = await this.settle(view, signal);
     if (outcome.failed !== undefined && view.updates.length > updates) {
       // Forget what failed, so a second try doesn't apply it twice.
@@ -590,32 +591,22 @@ export class Views {
     view.updates.push(update);
     view.progress.updated = true;
     view.problems = 0;
-    view.told?.clear();
     this.input(view, { op: "update", update });
   }
 
   reload(view: View): void {
-    view.told?.clear();
     this.#follow(view);
     this.input(view, { op: "reload" });
   }
 
   /** Sends a page to another address, and remembers it for when the view runs again. */
   navigate(view: View, url: string): void {
-    view.told?.clear();
     this.input(view, { op: "navigate", url });
     // An HTML document becomes a page here, or it would come back when the view runs again.
     view.kind = "page";
     view.spec = { url, zoom: view.spec.zoom };
     view.caption = undefined;
     this.#follow(view);
-  }
-
-  /** Stops a view until it's needed again, which it is when its file changes. */
-  #rest(view: View): void {
-    const { follows } = view;
-    this.freeze(view);
-    view.follows = follows;
   }
 
   /** Waits for the inline picture of a view that has just left full screen. Until then, only an old one exists. */
@@ -628,6 +619,11 @@ export class Views {
   /** Stops a view and keeps its last picture, whatever happens to its file. */
   freeze(view: View): void {
     view.follows = false;
+    this.#rest(view);
+  }
+
+  /** Stops a view until it's needed again, which it is when its file changes. */
+  #rest(view: View): void {
     if (view.open) {
       // It takes back a frame that hasn't been read, and the terminal would be left without a picture.
       if (view.reading === undefined) {
@@ -1279,11 +1275,8 @@ export class Views {
   }
 }
 
-/** An address without its query and fragment. */
-const plain = (url: string | undefined) => url?.replace(/[?#].*$/s, "");
-
 /** Settles with `work`, or rejects as soon as `signal` aborts. */
-function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) {
     return work;
   }

@@ -45,7 +45,7 @@ import {
   update,
   updateParameters,
 } from "./tools.ts";
-import { type View, Views } from "./views.ts";
+import { unlessAborted, type View, Views } from "./views.ts";
 
 const ENTRY = "tgk-view";
 const CLOSED_ENTRY = "tgk-closed";
@@ -124,11 +124,9 @@ export default function tgk(pi: ExtensionAPI): void {
       // Calls made at the same time can ask the same thing.
       const entry = { question };
       while (shown !== undefined && !signal?.aborted) {
-        const aborted = Promise.withResolvers<void>();
-        signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
         waiting.add(entry);
         screen.redraw();
-        await Promise.race([shown.left, aborted.promise]);
+        await unlessAborted(shown.left, signal).catch(() => undefined);
         waiting.delete(entry);
         screen.redraw();
       }
@@ -316,23 +314,7 @@ export default function tgk(pi: ExtensionAPI): void {
     executionMode: "sequential",
     execute: (_id, params, signal, _onUpdate, ctx) => update(host, params, signal, ctx),
     renderCall: (args, theme, { expanded }) => {
-      const what = args.option
-        ? "option"
-        : args.append
-          ? "new points"
-          : args.html
-            ? "new HTML"
-            : args.svg
-              ? "new SVG"
-              : args.image
-                ? printable(String(args.image))
-                : args.url
-                  ? printable(String(args.url))
-                  : args.reload
-                    ? "reload"
-                    : args.look
-                      ? "look"
-                      : "";
+      const what = changeIn(args);
       const line = `${theme.fg("accent", "◆")} ${theme.bold("Update")} ${theme.fg("muted", `${printable(String(args.view ?? ""))}${what === "" ? "" : ` · ${what}`}`)}`;
       return new Text(expanded ? `${line}\n${theme.fg("muted", printableJson(args))}` : line, 1, 0);
     },
@@ -375,15 +357,21 @@ export default function tgk(pi: ExtensionAPI): void {
         : new Container(),
   });
 
+  /** A message that tells the model, and not the user, what has gone wrong since it last heard. */
+  const news = () => {
+    const content = lateErrors(host, replies.takeUndrawn());
+    return content === undefined
+      ? undefined
+      : { customType: ERRORS_MESSAGE, content, display: false };
+  };
+
   pi.on("before_agent_start", ({ systemPromptOptions }) => {
     // Where these blocks aren't drawn, the user would be left with the source of the chart.
     if (screen.canDraw && !needsApproval(host)) {
       systemPromptOptions.toolGuidelines?.[SHOW]?.push(REPLY_GUIDELINE);
     }
-    const content = lateErrors(host, replies.takeUndrawn());
-    return content === undefined
-      ? undefined
-      : { message: { customType: ERRORS_MESSAGE, content, display: false } };
+    const message = news();
+    return message && { message };
   });
 
   pi.on("turn_end", ({ outcome, toolResults, entries }) => {
@@ -391,15 +379,8 @@ export default function tgk(pi: ExtensionAPI): void {
     if (outcome !== "completed" || toolResults.length === 0) {
       return undefined;
     }
-    const content = lateErrors(host, replies.takeUndrawn());
-    return content === undefined
-      ? undefined
-      : {
-          entries: [
-            ...entries,
-            { type: "custom_message", customType: ERRORS_MESSAGE, content, display: false },
-          ],
-        };
+    const message = news();
+    return message && { entries: [...entries, { type: "custom_message", ...message }] };
   });
 
   pi.on("context", async ({ messages }, ctx) => {
@@ -648,6 +629,17 @@ export default function tgk(pi: ExtensionAPI): void {
     screen.detach();
     context = undefined;
   });
+}
+
+/** What an update changes, for its line in the transcript. The model may still be writing the arguments. */
+function changeIn(args: Partial<Parameters<typeof update>[1]>): string {
+  if (args.option) return "option";
+  if (args.append) return "new points";
+  if (args.html) return "new HTML";
+  if (args.svg) return "new SVG";
+  if (args.image || args.url) return printable(String(args.image || args.url));
+  if (args.reload) return "reload";
+  return args.look ? "look" : "";
 }
 
 function textOf(content: ReadonlyArray<{ type: string; text?: string }>): string {

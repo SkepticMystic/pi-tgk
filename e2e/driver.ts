@@ -367,8 +367,8 @@ ${shell ? "PS1='$ ' exec bash --norc" : ""}
   }
 
   /** Waits for `check` to find something in a screenshot, and returns it. */
-  async until<T>(what: string, check: (shot: Shot) => T, timeout?: number): Promise<Found<T>> {
-    return this.#wait(what, async () => check(await this.shot()), timeout);
+  async until<T>(what: string, check: (shot: Shot) => T): Promise<Found<T>> {
+    return this.#wait(what, async () => check(await this.shot()));
   }
 
   /** Waits, but not for a terminal that has closed. */
@@ -392,24 +392,20 @@ ${shell ? "PS1='$ ' exec bash --norc" : ""}
   }
 
   /** Waits for a solid area of this color, which has stopped moving, and returns where it is. */
-  async sees(color: string, { timeout = WAIT_MS } = {}): Promise<Box> {
+  async sees(color: string): Promise<Box> {
     let last = "";
-    return this.#wait(
-      `${color} on the screen`,
-      async () => {
-        const box = (await this.shot()).box(color);
-        const key = JSON.stringify(box);
-        const still = key === last;
-        last = key;
-        return still ? box : undefined;
-      },
-      timeout,
-    );
+    return this.#wait(`${color} on the screen`, async () => {
+      const box = (await this.shot()).box(color);
+      const key = JSON.stringify(box);
+      const still = key === last;
+      last = key;
+      return still ? box : undefined;
+    });
   }
 
   /** Waits until this color has left the screen. */
-  async gone(color: string, timeout?: number): Promise<void> {
-    await this.until(`${color} to go`, (shot) => shot.box(color) === undefined, timeout);
+  async gone(color: string): Promise<void> {
+    await this.until(`${color} to go`, (shot) => shot.box(color) === undefined);
   }
 
   /** What the terminal shows, as text, with a ▓ for each cell of a picture. Only kitty and tmux can tell. */
@@ -423,7 +419,7 @@ ${shell ? "PS1='$ ' exec bash --norc" : ""}
     return stdout.replace(/\u{10eeee}\p{M}*/gu, "▓");
   }
 
-  async reads(text: string | RegExp, timeout?: number): Promise<string> {
+  async reads(text: string | RegExp): Promise<string> {
     let seen = "";
     return this.#wait(
       () => `${text} in:\n${seen}`,
@@ -433,7 +429,6 @@ ${shell ? "PS1='$ ' exec bash --norc" : ""}
           ? seen
           : undefined;
       },
-      timeout,
     );
   }
 

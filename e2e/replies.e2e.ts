@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { bars, BLUE, GREEN, RED, type Session, test, until } from "./driver.ts";
+import { badge } from "./steps.ts";
 
 const block = (language: string, content: unknown) =>
   `\`\`\`${language}\n${typeof content === "string" ? content : JSON.stringify(content)}\n\`\`\``;
@@ -16,12 +17,11 @@ async function lines(pi: Session): Promise<string[]> {
 
 test("a chart and an SVG in a reply are drawn between its paragraphs", async ({ launch }) => {
   const pi = await launch({ terminal: "kitty" });
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><rect width="200" height="60" fill="${GREEN}"/></svg>`;
   const text = [
     "Before both.",
     block("echarts", { ...bars(RED, [100]), title: { text: "Sales" } }),
     "Between them.",
-    block("tgk", { svg, title: "Badge" }),
+    block("tgk", { svg: badge(GREEN), title: "Badge" }),
     "After both.",
   ].join("\n\n");
   await pi.ask("explain", { text });

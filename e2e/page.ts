@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { BLUE, type Box, type Point, type Session, type Site, until } from "./driver.ts";
+import type { Turn } from "./model.ts";
 
 const exec = promisify(execFile);
 export const PAPER = BLUE;
@@ -114,9 +115,13 @@ export class FullPage {
   }
 }
 
-/** Has the model show a page, and opens it full screen. */
-export async function openPage(pi: Session, url: string): Promise<FullPage> {
-  await pi.ask("show it", { tools: [["tgk_show", { url }]] }, { text: "There." });
+/** Has the model show a page, and opens it full screen. `after` is what the model does next. */
+export async function openPage(
+  pi: Session,
+  url: string,
+  after: Turn[] = [{ text: "There." }],
+): Promise<FullPage> {
+  await pi.ask("show it", { tools: [["tgk_show", { url }]] }, ...after);
   await pi.sees(PAPER);
   await pi.key("ctrl+alt+g");
   return FullPage.opened(pi);

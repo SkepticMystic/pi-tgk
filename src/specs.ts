@@ -437,3 +437,8 @@ export function clamp(value: number, low: number, high: number): number {
 export function printable(text: string): string {
   return replaceControlCharacters(text);
 }
+
+/** The same, on one line. */
+export function oneLine(text: string): string {
+  return printable(text).replace(/\s+/g, " ");
+}
