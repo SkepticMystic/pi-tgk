@@ -38,6 +38,7 @@
   "scripts": {
     "test": "vp test run",
     "check": "vp check && vp test run",
+    "e2e": "e2e/run.sh",
     "prepublishOnly": "pnpm run check",
     "prepare": "vp config --no-agent || true",
     "fix": "vp check --fix"

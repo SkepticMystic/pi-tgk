@@ -1,0 +1,53 @@
+# Runs pi in real terminals. See e2e/README.md.
+name: End-to-end
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      E2E_IMAGE: pi-tgk-e2e:${{ matrix.ubuntu }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: docker/setup-buildx-action@v4
+      # The tests write their results as the user who runs them.
+      - run: echo "RUNNER_UID=$(id -u)" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: e2e/Dockerfile
+          build-args: |
+            UBUNTU=${{ matrix.ubuntu }}
+            UID=${{ env.RUNNER_UID }}
+          tags: ${{ env.E2E_IMAGE }}
+          load: true
+          cache-from: type=gha,scope=e2e-${{ matrix.ubuntu }}
+          cache-to: type=gha,scope=e2e-${{ matrix.ubuntu }}
+      # Shorter than the job's own limit, which would count as cancelled and keep the results from being uploaded.
+      - run: pnpm run e2e
+        timeout-minutes: 50
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-results-${{ matrix.ubuntu }}
+          path: e2e/results
+          if-no-files-found: ignore

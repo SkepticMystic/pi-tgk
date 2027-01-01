@@ -139,7 +139,9 @@ pnpm run check       # format, lint, types and tests
 pi -e ./src/index.ts # try it
 ```
 
-Tests use a stand-in for `tg`, so they need neither the renderer nor a graphics terminal. To move to a new tgk release, change the version and both digests in `src/install.ts`.
+`pnpm run check` uses a stand-in for `tg`, so it needs neither the renderer nor a graphics terminal. `pnpm run e2e` tries the real things: it drives pi in Ghostty, kitty and other terminals, in Docker on Linux. [e2e/README.md](https://github.com/SkepticMystic/pi-tgk/blob/main/e2e/README.md) says how to run and write those tests.
+
+To move to a new tgk release, change the version and both digests in `src/install.ts`.
 
 ## Credits
 
