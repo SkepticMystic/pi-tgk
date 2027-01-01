@@ -596,7 +596,7 @@ export default function tgk(pi: ExtensionAPI): void {
     screen.graphics = await detectGraphics(config);
     // An empty widget is the supported way to reach the terminal that pi draws on.
     ctx.ui.setWidget("tgk", (tui) => {
-      screen.attach(tui);
+      screen.attach(tui, (handler) => ctx.ui.onTerminalInput(handler));
       return {
         render: () => {
           replies.ensureDrawn();

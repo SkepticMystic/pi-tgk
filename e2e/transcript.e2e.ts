@@ -64,6 +64,10 @@ test("an HTML document's body fills the view with its color, and without one the
   await show(`<style>html { background: ${PINK} } body { background: ${GREEN} }</style>Hello`);
   await fills(PINK);
 
+  // Half of this over the terminal's #102040.
+  await show(`<style>body { background: rgb(240 224 192 / 50%) }</style>Hello`);
+  await fills("#808080");
+
   await show(`<div style="width: 60px; height: 60px; background: ${RED}"></div>`);
   const { left, top, width } = await pi.sees(RED);
   const beside = { x: left + width + 100, y: top + 30 };

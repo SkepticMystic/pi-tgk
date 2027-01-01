@@ -2,6 +2,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 import type { Config } from "./config.ts";
 import { type Cells, imageIn, type Pixels, remove, transmit } from "./kitty.ts";
@@ -141,10 +142,11 @@ export class Screen {
   #answered = 0;
   #waiting: Array<{ number: number; resolve: (read: boolean) => void }> = [];
 
-  attach(tui: TUI): void {
+  /** `listen` must outlast the renderer behind `tui`: pi replaces that one when the user changes its mode. */
+  attach(tui: TUI, listen: ExtensionUIContext["onTerminalInput"]): void {
     this.detach();
     this.#tui = tui;
-    this.#stopListening = tui.addInputListener((data) => {
+    this.#stopListening = listen((data) => {
       if (data !== ANSWER || this.#asked === 0) {
         return undefined;
       }

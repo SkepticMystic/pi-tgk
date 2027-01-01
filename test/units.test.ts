@@ -524,13 +524,10 @@ test("a frame in shared memory waits until the terminal has read the one before"
     const written: string[] = [];
     const terminal = { kittyProtocolActive: true, write: (data: string) => written.push(data) };
     const screen = new Screen();
-    screen.attach({
-      terminal,
-      addInputListener: (listener: (data: string) => unknown) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    } as never);
+    screen.attach({ terminal } as never, (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
     const answer = () => [...listeners].map((listener) => listener("\x1b[0n"));
     const read: boolean[] = [];
     const draw = (mode: "shm" | "png") => {

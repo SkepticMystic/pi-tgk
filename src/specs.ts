@@ -57,14 +57,41 @@ export function withClicks(spec: Spec): Spec {
 // A browser spreads the color of `body` over the page only if the root element has none, and the renderer gives it the
 // terminal's. This takes that away while `body` has one, also if that comes later, from a script or another class.
 // The rule is as weak as the renderer's own, which comes before it, so a color that the document gives its root stays.
+// Without one, a body that lets something through would show the browser's own color, so it gets the terminal's mixed in.
+// That's a second rule, which must not count when the document's colors are read, nor be what a transition starts from.
 const BODY_COLOR = `<style>:where(:root) { background: none }</style><script>{
   const style = document.currentScript.previousElementSibling;
   style.disabled = true;
+  const setRule = (rule) => {
+    if (style.sheet.cssRules.length > 1) style.sheet.deleteRule(1);
+    if (rule) style.sheet.insertRule(rule, 1);
+  };
+  const still = ":root, :root > body { transition: none !important }";
+  const look = (element) => {
+    const { backgroundColor: color, backgroundImage: image } = getComputedStyle(element);
+    const [, solid, alpha] =
+      /^(rgba[(].+), ([0-9.]+)[)]$/.exec(color) ?? /^(.+) [/] ([0-9.]+)[)]$/.exec(color) ?? [];
+    const share = alpha === undefined ? 1 : Number(alpha);
+    return { solid: solid + ")", share, empty: share === 0 && image === "none" };
+  };
   const check = () => {
-    const { backgroundColor, backgroundImage } = getComputedStyle(document.body);
-    style.disabled = backgroundColor === "rgba(0, 0, 0, 0)" && backgroundImage === "none";
+    if (style.sheet.cssRules.length > 1) setRule(still);
+    const { solid, share, empty } = look(document.body);
+    if (empty || share === 1) {
+      setRule();
+      style.disabled = empty;
+      return;
+    }
+    style.disabled = false;
+    setRule(still);
+    const mixed = "color-mix(in srgb, " + solid + " " + share * 100 + "%, var(--tgk-background))";
+    setRule(
+      look(document.documentElement).empty &&
+        ":root > body { background-color: " + mixed + " !important; transition: none !important }",
+    );
   };
   addEventListener("load", check);
+  addEventListener("transitionend", check);
   addEventListener("DOMContentLoaded", () => {
     check();
     const observer = new MutationObserver(check);

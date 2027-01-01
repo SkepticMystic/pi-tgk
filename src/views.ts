@@ -397,14 +397,16 @@ export class Views {
     this.#screen.redraw();
   }
 
-  /** Shows something else in a view's place. If that fails, what it showed before comes back. */
+  /** Shows something else in a view's place, with its height and zoom. If that fails, what it showed before comes back. */
   async replace(view: View, wanted: Wanted, signal?: AbortSignal): Promise<Outcome> {
     const { kind, spec, title, height, updates, told } = view;
     const before = { kind, spec, title, height, updates, told };
+    const zoom = isPage(kind) ? (view.page.zoom ?? spec.zoom) : undefined;
     await this.#become(
       view,
       {
         ...wanted,
+        spec: isPage(wanted.kind) ? { ...wanted.spec, zoom } : wanted.spec,
         title: wanted.title ?? title,
         height,
         updates: [],
@@ -751,17 +753,8 @@ export class Views {
 
   /** Stops the renderer. Views keep their pictures and can run again later. */
   async stop(): Promise<void> {
-    for (const view of this.#views.values()) {
-      this.freeze(view);
-      clearTimeout(view.resizing);
-    }
-    clearInterval(this.#sweeper);
-    clearInterval(this.#tracker);
-    clearInterval(this.#follower);
-    this.#sweeper = this.#tracker = this.#follower = undefined;
-    this.#dropSnapshots();
-    const reading = [...this.#views.values()].flatMap((view) => view.reading ?? []);
-    if (reading.length > 0) {
+    // Waits only while there are frames to be read. A view that opens in the meantime has to stop as well.
+    for (let reading = this.#freezeAll(); reading.length > 0; reading = this.#freezeAll()) {
       await Promise.all(reading);
     }
     await this.renderer.stop();
@@ -773,6 +766,20 @@ export class Views {
       }
     }
     this.#screen.redraw();
+  }
+
+  /** Stops everything that runs, and returns the frames that the terminal still has to read. */
+  #freezeAll(): Array<Promise<boolean>> {
+    for (const view of this.#views.values()) {
+      this.freeze(view);
+      clearTimeout(view.resizing);
+    }
+    clearInterval(this.#sweeper);
+    clearInterval(this.#tracker);
+    clearInterval(this.#follower);
+    this.#sweeper = this.#tracker = this.#follower = undefined;
+    this.#dropSnapshots();
+    return [...this.#views.values()].flatMap((view) => view.reading ?? []);
   }
 
   // ── Sizes and places ───────────────────────────────────────────────────────────────────────

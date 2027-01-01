@@ -27,7 +27,7 @@ function setup({ draws = true, liveViews = 6, mode = "png" as "png" | "shm" } = 
   const log = join(cacheDirectory, "requests");
   process.env.FAKE_TG_LOG = log;
   const written: string[] = [];
-  let listener: (data: string) => unknown;
+  let listener: (data: string) => unknown = () => {};
   const tui = {
     mode: "fullscreen",
     terminal: {
@@ -36,15 +36,14 @@ function setup({ draws = true, liveViews = 6, mode = "png" as "png" | "shm" } = 
       kittyProtocolActive: true,
       write: (data: string) => written.push(data),
     },
-    addInputListener: (added: typeof listener) => {
-      listener = added;
-      return () => {};
-    },
     requestRender() {},
   };
   const screen = new Screen();
   screen.graphics = { ...screen.graphics, mode: draws ? mode : "none" };
-  screen.attach(tui as unknown as TUI);
+  screen.attach(tui as unknown as TUI, (added) => {
+    listener = added;
+    return () => {};
+  });
   const views = new Views({
     screen,
     cacheDirectory,
@@ -137,6 +136,35 @@ test("a view is stopped only once the terminal has its last picture", async () =
   const ops = requests().map(({ op }) => op);
   assert.ok(ops.indexOf("ack") < ops.indexOf("freeze"), ops.join(" "));
   assert.equal(view!.open, false);
+});
+
+test("a view opened while the renderer waits to stop is stopped too, and can run again", async () => {
+  const { views, host, requests, written, input } = setup({ mode: "shm" });
+  const asked = () => written.filter((data) => data === "\x1b[5n").length;
+  const showing = show(host, { chart: {} }, undefined, undefined, tuiContext);
+  await until(() => asked() === 1);
+  const [view] = views.list();
+  let stopped = false;
+  const stopping = views.stop().then(() => {
+    stopped = true;
+  });
+  await views.run(view!);
+  assert.deepEqual([view!.open, stopped], [true, false]);
+  input("\x1b[0n");
+  await until(() => {
+    input("\x1b[0n");
+    return stopped;
+  });
+  await Promise.all([stopping, showing]);
+  assert.deepEqual([view!.open, view!.status, views.renderer.running], [false, "still", false]);
+  const opens = () => requests().filter(({ op }) => op === "open").length;
+  const before = opens();
+  await views.run(view!);
+  await until(() => opens() === before + 1);
+  await until(() => {
+    input("\x1b[0n");
+    return view!.ready;
+  });
 });
 
 test("look goes to the model without becoming part of the drawn result", async () => {
@@ -330,7 +358,7 @@ test("a restored view draws its saved picture, again after a mode switch, and ru
   await views.stop();
   const screen = new Screen();
   screen.graphics = { ...screen.graphics, mode: "png" };
-  screen.attach(tui as unknown as TUI);
+  screen.attach(tui as unknown as TUI, () => () => {});
   const later = new Views({
     screen,
     cacheDirectory: host.cacheDirectory,
@@ -1024,6 +1052,26 @@ test("other content takes a view's place, and what was there comes back if it fa
   await views.run(view);
   await until(() => opened().length === 6);
   assert.equal(opened().at(-1), "html");
+});
+
+test("another draft of HTML keeps the zoom, and nothing else takes it over", async () => {
+  const { views, host, requests } = setup();
+  const { details } = await show(host, { html: "one", zoom: 2 }, undefined, undefined, tuiContext);
+  const view = views.get(details.view!)!;
+  const change = (input: object) =>
+    update(host, { view: view.id, ...input }, undefined, tuiContext);
+  const zooms = () =>
+    requests()
+      .filter(({ op }) => op === "open")
+      .map(({ spec }) => spec.zoom);
+  await change({ html: "two" });
+  // The user zooms.
+  view.page.zoom = 1.5;
+  await change({ html: "three" });
+  await change({ svg: "<svg/>" });
+  await change({ html: "four" });
+  await until(() => zooms().length === 5);
+  assert.deepEqual(zooms(), [2, 2, 1.5, undefined, undefined]);
 });
 
 test("a view shows its file again when that changes, but not if it's gone", async () => {

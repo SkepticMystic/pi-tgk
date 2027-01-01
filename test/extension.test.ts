@@ -66,6 +66,8 @@ async function load({
   let refreshes = 0;
   let background = { r: 30, g: 30, b: 46 };
   const listeners = new Set<Handler>();
+  /** Those that pi carries over when it changes its mode. */
+  const lasting = new Set<Handler>();
   const theme = {
     appearance: "dark",
     fg: (_color: string, text: string) => text,
@@ -81,7 +83,12 @@ async function load({
     invalidate: () => {
       refreshes += 1;
     },
-    terminal: { rows: 40, columns: 100, write: (data: string) => written.push(data) },
+    terminal: {
+      rows: 40,
+      columns: 100,
+      kittyProtocolActive: true,
+      write: (data: string) => written.push(data),
+    },
     queryTerminalColors: async () => {
       queries += 1;
       return { background };
@@ -99,6 +106,14 @@ async function load({
       theme,
       setStatus() {},
       notify: (text: string) => notices.push(text),
+      onTerminalInput: (listener: Handler) => {
+        listeners.add(listener);
+        lasting.add(listener);
+        return () => {
+          listeners.delete(listener);
+          lasting.delete(listener);
+        };
+      },
       setWidget: (_key: string, factory: Handler) => {
         widget = factory(tui, theme);
       },
@@ -171,6 +186,12 @@ async function load({
     refreshes: () => refreshes,
     /** What the terminal sends. Returns whether extensions let it through to pi. */
     input: (data: string) => ![...listeners].some((listener) => listener(data)?.consume),
+    /** What pi does when the user changes "TUI mode": a new renderer, with the same widgets. */
+    switchMode: (to: string) => {
+      tui.mode = to;
+      listeners.clear();
+      for (const listener of lasting) listeners.add(listener);
+    },
     overlay: () => overlay,
     widget: () => widget!,
     queries: () => queries,
@@ -210,6 +231,22 @@ test("charts hold still when motion is off", async () => {
   await pi.show({ chart: {} });
   const themes = pi.requests().filter((request) => request.op === "theme");
   assert.ok(themes.length > 0 && themes.every((request) => request.motion === false));
+});
+
+test("the terminal's answers still arrive after pi changes its mode", async () => {
+  const pi = await load({ config: { transport: "shm" } });
+  const asked = () => pi.written.filter((data) => data === "\x1b[5n").length;
+  const acks = () => pi.requests().filter(({ op }) => op === "ack");
+  for (const mode of ["regular", "fullscreen"]) {
+    pi.switchMode(mode);
+    const [before, acked] = [asked(), acks().length];
+    const showing = pi.show({ chart: {} });
+    await until(() => asked() === before + 1);
+    assert.equal(pi.input("\x1b[0n"), false, `nobody took the answer in ${mode} mode`);
+    await until(() => acks().length === acked + 1);
+    assert.equal(acks().at(-1).shown, true);
+    await showing;
+  }
 });
 
 test("a card fits its width and holds the picture", async () => {
