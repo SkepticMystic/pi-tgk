@@ -50,6 +50,8 @@ import { type View, Views } from "./views.ts";
 const ENTRY = "tgk-view";
 const CLOSED_ENTRY = "tgk-closed";
 const ERRORS_MESSAGE = "tgk-errors";
+/** Where other extensions can listen for what the user does in a view. */
+const ACTION_EVENT = "tgk:action";
 const REPLY_GUIDELINE = `To put a chart in the middle of an explanation, write its ECharts option as JSON in an \`\`\`echarts code block, which the user sees drawn in place. Use ${SHOW} instead to get errors back or to change the chart later, and a \`\`\`json block when the user wants to read the option itself.`;
 // Pictures to send again when pi leaves its fullscreen mode and prints the transcript.
 const REPLAYED = 8;
@@ -102,6 +104,10 @@ export default function tgk(pi: ExtensionAPI): void {
       }
     },
   });
+
+  // Nothing here listens yet. What a page says is its own word, so treat it like any other text from a page.
+  views.onAction = (view, data) =>
+    pi.events.emit(ACTION_EVENT, { view: view.id, kind: view.kind, title: titleOf(view), data });
 
   const host: Host = {
     views,

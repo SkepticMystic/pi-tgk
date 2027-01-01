@@ -2,6 +2,7 @@
 // Stands in for `tg serve`: the same handshake and events, with a 1×1 PNG for every frame.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { runInNewContext } from "node:vm";
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
@@ -31,6 +32,13 @@ const refused = new Map();
 const frames = new Map();
 const sizes = new Map();
 const animated = new Set();
+const acting = new Set();
+// Charts come as JavaScript, which the real one runs the same way.
+const optionOf = (source) => {
+  const scope = { myChart: { on() {} } };
+  runInNewContext(source, scope);
+  return scope.option ?? {};
+};
 const frame = (view, { cols, rows }) => {
   const number = (frames.get(view) ?? 0) + 1;
   frames.set(view, number);
@@ -48,7 +56,8 @@ createInterface({ input: process.stdin })
         return;
       }
       const size = { cols: request.cols, rows: request.rows };
-      const fake = request.spec?.chart?.fake;
+      const chart = request.spec?.chart;
+      const fake = chart === undefined ? undefined : optionOf(chart).fake;
       sizes.set(view, size);
       if (fake === "animated") animated.add(view);
       if (fake === "fatal") {
@@ -80,6 +89,10 @@ createInterface({ input: process.stdin })
       if (op === "open" && typeof request.spec?.chart === "string")
         say({ event: "page", view, title: "tg chart" });
       frame(view, size);
+      if (op === "open" && request.spec?.html?.includes("acts")) {
+        acting.add(view);
+        say({ event: "console", view, level: "info", text: 'tgk:action "too early"' });
+      }
       if (request.spec?.html?.includes("throw"))
         say({ event: "console", view, level: "error", text: "boom \x1b[31m" });
       writeFileSync(`${cache}/${view}-${size.cols}x${size.rows}.png`, Buffer.from(PNG, "base64"));
@@ -118,6 +131,9 @@ createInterface({ input: process.stdin })
       frame(view, refused.get(view));
       refused.delete(view);
       say({ event: "settled", view });
+    } else if (op === "pointer" && request.kind === "press" && acting.has(view)) {
+      for (const text of ["clicked", "tgk:action {oops", 'tgk:action {"picked":"b"}'])
+        say({ event: "console", view, level: "info", text });
     } else if (op === "key" && request.key === "x") {
       say({ event: "console", view, level: "error", text: "late \x1b[31mtrouble" });
     } else if (op === "activity" && request.activity === "focused") {

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, vi } from "vite-plus/test";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 import { getCellDimensions, setCellDimensions, visibleWidth } from "@earendil-works/pi-tui";
 import { browse } from "../src/browser.ts";
 import { DEFAULTS, loadConfig, parseConfig } from "../src/config.ts";
@@ -18,6 +19,7 @@ import {
   rejectFunctionText,
   wantedFrom,
   wantedFromArgument,
+  withClicks,
 } from "../src/specs.ts";
 
 test("placeholder rows encode the id, row and column, and measure one cell each", () => {
@@ -314,6 +316,35 @@ test("loopback addresses are local and lookalikes are not", () => {
   ]) {
     assert.equal(isRemote(url), true, url);
   }
+});
+
+test("charts reach the renderer as JavaScript that says what was clicked", () => {
+  const handlers = new Map<string, (event: object) => void>();
+  const said: string[] = [];
+  const draw = (chart: string | Record<string, unknown>) => {
+    const scope: Record<string, any> = {
+      myChart: { on: (name: string, handler: () => void) => handlers.set(name, handler) },
+      console: { info: (text: string) => said.push(text) },
+    };
+    runInNewContext(withClicks({ chart }).chart as string, scope);
+    return scope.option;
+  };
+  const option = draw(JSON.parse('{"n":1,"__proto__":{"m":2}}'));
+  assert.deepEqual([option.n, Object.hasOwn(option, "__proto__")], [1, true]);
+  assert.equal(draw("option = { n: 3 } // no semicolon").n, 3);
+  const event = { componentType: "series", seriesIndex: 0, name: "mon", dataIndex: 2, value: 7 };
+  handlers.get("click")!({ ...event, seriesName: "Speed", event: {} });
+  handlers.get("click")!({ ...event, seriesName: "series\0" + "0" });
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  handlers.get("click")!({ ...event, value: circular });
+  assert.deepEqual(
+    said.map((text) => JSON.parse(text.replace("tgk:action ", ""))),
+    [
+      { type: "click", component: "series", series: "Speed", seriesIndex: 0, name: "mon", index: 2, value: 7 }, // prettier-ignore
+      { type: "click", component: "series", seriesIndex: 0, name: "mon", index: 2, value: 7 },
+    ],
+  );
 });
 
 test("sizes stay on screen", () => {

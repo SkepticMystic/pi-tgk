@@ -113,6 +113,24 @@ Start with `/tgk status`.
 - **The download fails**: allow `github.com` and `release-assets.githubusercontent.com`, or install tgk yourself.
 - **"click to load"**: the view is from an earlier session. Opening it runs it again. Changes made with `tgk_update` aren't replayed, so a view goes back to what it first showed.
 
+## Clicks, for other extensions
+
+pi-tgk passes on what you do in a full-screen view, and does nothing with it itself. An extension can listen:
+
+```ts
+pi.events.on("tgk:action", ({ view, kind, title, data }) => {
+  // A click on a chart: { type: "click", component, series, seriesIndex, name, index, value }
+});
+```
+
+Charts report clicks by themselves. A page reports whatever it likes, as JSON in a console message:
+
+```js
+console.info("tgk:action " + JSON.stringify({ picked: "b" }));
+```
+
+Any page can send these while it's full screen, so treat `data` as untrusted: don't act on it without asking, and don't pass it to the model as if you had typed it.
+
 ## Development
 
 ```bash

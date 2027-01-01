@@ -55,6 +55,7 @@ async function load({
   );
   const tools = new Map<string, any>();
   const events = new Map<string, Handler>();
+  const emitted: Array<[string, any]> = [];
   const commands = new Map<string, any>();
   const shortcuts: string[] = [];
   const notices: string[] = [];
@@ -122,6 +123,7 @@ async function load({
     appendEntry: (customType: string, data: unknown) =>
       entries.push({ type: "custom", customType, data }),
     on: (name: string, handler: Handler) => events.set(name, handler),
+    events: { emit: (name: string, data: unknown) => emitted.push([name, data]) },
   } as never);
   await events.get("session_start")!({}, ctx);
   close = async () => {
@@ -147,6 +149,7 @@ async function load({
     written,
     entries,
     events,
+    emitted,
     /** What the model hears when the user sends a prompt. */
     news: async (): Promise<string | undefined> =>
       (await events.get("before_agent_start")!({ systemPromptOptions: {} }))?.message.content,
@@ -646,6 +649,21 @@ test("the model hears of charts in its replies that fail, but not of older ones 
   assert.equal(news.match(/wasn't drawn: .*JSON/g)?.length, 1);
   assert.match(news, /Chart "Speed" \(view r[0-9a-f]+\): bad +\[2Joption/);
   assert.doesNotMatch(news, /mine/);
+});
+
+test("other extensions hear what the user does in a full-screen view, and nothing it makes up", async () => {
+  const pi = await load();
+  const args = { html: "<button>acts</button>", title: "Pick" };
+  const result = await pi.show(args);
+  pi.draw(result, args).handleMouse!(click);
+  pi.overlay()!.component.handleMouse!(at("press", 10, 11));
+  await until(() => pi.emitted.length > 0);
+  assert.deepEqual(pi.emitted, [
+    [
+      "tgk:action",
+      { view: result.details.view, kind: "html", title: "Pick", data: { picked: "b" } },
+    ],
+  ]);
 });
 
 test("unsupported terminals say so and never receive graphics", async () => {

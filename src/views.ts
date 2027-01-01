@@ -13,7 +13,15 @@ import { fileOf, fileVersion, versionOf } from "./files.ts";
 import { type Cells, newImageId, type Pixels } from "./kitty.ts";
 import { Renderer, type RendererEvent } from "./renderer.ts";
 import type { Screen } from "./screen.ts";
-import { inlineCells, isPage, keepsOwnSize, type Spec, type Wanted } from "./specs.ts";
+import {
+  ACTION,
+  inlineCells,
+  isPage,
+  keepsOwnSize,
+  type Spec,
+  type Wanted,
+  withClicks,
+} from "./specs.ts";
 
 export type Place = "inline" | "full";
 /**
@@ -134,6 +142,7 @@ const CHANGE_MS = 50;
 const MAX_ERRORS = 12;
 /** A view that keeps finding new ways to fail has made its point. */
 const MAX_TOLD = 20;
+const MAX_ACTION = 16 * 1024;
 /** Cards don't count further than this, so a page that fails on every frame doesn't keep redrawing them. */
 export const MAX_COUNTED = 99;
 const PNG_LIMIT = 2 * 1024 * 1024;
@@ -169,6 +178,8 @@ export class Views {
   engineProblem: string | undefined;
   /** Called when something about a view may look different. */
   onChange: (view: View) => void = () => {};
+  /** Called when a full-screen view reports something the user did. The view chooses what `data` is. */
+  onAction: (view: View, data: unknown) => void = () => {};
 
   constructor(options: ViewsOptions) {
     this.#options = options;
@@ -352,7 +363,7 @@ export class Views {
     this.renderer.send({
       op: "open",
       view: view.id,
-      spec: view.spec,
+      spec: withClicks(view.spec),
       ...cells,
       activity: view.activity,
     });
@@ -496,6 +507,20 @@ export class Views {
     view.problems += 1;
     view.errors = [...view.errors, message.slice(0, 2000)].slice(-MAX_ERRORS);
     return view.place === "full" || view.problems <= MAX_COUNTED + 1;
+  }
+
+  /** Passes on what a view says the user did. Only one in full screen gets any input, so others make it up. */
+  #action(view: View, message: string): void {
+    if (view.place !== "full" || !message.startsWith(ACTION) || message.length > MAX_ACTION) {
+      return;
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(message.slice(ACTION.length));
+    } catch {
+      return;
+    }
+    this.onAction(view, data);
   }
 
   /** Passes on something the user or the model did. */
@@ -1007,7 +1032,9 @@ export class Views {
         view.hover = text(event.text);
         break;
       case "console":
-        if (event.level === "error" && this.#problem(view, String(event.text))) {
+        if (event.level !== "error") {
+          this.#action(view, String(event.text));
+        } else if (this.#problem(view, String(event.text))) {
           break;
         }
         return;

@@ -11,7 +11,7 @@ import { type Cells, MAX_CELLS } from "./kitty.ts";
 
 export type ViewKind = "chart" | "page" | "html" | "svg" | "image";
 
-/** Exactly one of chart, url, html, svg or image. Sent to the renderer as is. */
+/** Exactly one of chart, url, html, svg or image. Sent to the renderer as is, except for charts: see `withClicks`. */
 export type Spec = {
   chart?: Record<string, unknown> | string;
   feed?: string;
@@ -25,6 +25,34 @@ export type Spec = {
 export type Wanted = { spec: Spec; kind: ViewKind; title?: string; height?: number };
 
 export type ShowInput = Spec & { title?: string; height?: number; look?: boolean };
+
+/** Starts a console message that says what the user did in a view. JSON follows. */
+export const ACTION = "tgk:action ";
+
+// An unnamed series has a name that starts with a NUL.
+const REPORT_CLICKS = `myChart.on("click", (p) => {
+  const series = /^\\0|^series\\0/.test(p.seriesName) ? undefined : p.seriesName;
+  try {
+    console.info(${JSON.stringify(ACTION)} + JSON.stringify({
+      type: "click", component: p.componentType, series, seriesIndex: p.seriesIndex,
+      name: p.name, index: p.dataIndex, value: p.value,
+    }));
+  } catch {}
+});`;
+
+/** Makes a chart say what was clicked. One that is JSON can't, so every chart goes to the renderer as JavaScript. */
+export function withClicks(spec: Spec): Spec {
+  const { chart } = spec;
+  if (chart === undefined) {
+    return spec;
+  }
+  // JSON.parse is faster than a literal for large values, and keeps a key called __proto__ an ordinary one.
+  const source =
+    typeof chart === "string"
+      ? chart
+      : `option = JSON.parse(${JSON.stringify(JSON.stringify(chart))});`;
+  return { ...spec, chart: `${source}\n;${REPORT_CLICKS}` };
+}
 
 const SOURCES = ["chart", "url", "html", "svg", "image"] as const;
 
