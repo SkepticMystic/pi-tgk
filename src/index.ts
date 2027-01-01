@@ -429,7 +429,7 @@ export default function tgk(pi: ExtensionAPI): void {
         } else if (argument === "close") {
           const view = await pick(ctx, "close", "Close");
           if (view !== undefined) {
-            ctx.ui.notify(textOf(close(host, { view: view.id }).content), "info");
+            ctx.ui.notify(textOf((await close(host, { view: view.id })).content), "info");
           }
         } else {
           await showArgument(argument, ctx);

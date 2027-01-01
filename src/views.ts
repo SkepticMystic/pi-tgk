@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileOf, fileVersion, versionOf } from "./files.ts";
 import { type Cells, newImageId, type Pixels } from "./kitty.ts";
 import { Renderer, type RendererEvent } from "./renderer.ts";
@@ -115,11 +116,16 @@ export type View = Wanted & {
   tainted?: boolean;
   /** What it was last opened with. */
   opened?: Spec;
-  /** Whether it shows its file again when that changes, and the version it has. */
+  /** Whether it shows its file again when that changes, if no newer view has the same file. */
   follows?: boolean;
+  /** Counts up with each view that starts to follow its file, which tells the newest. 0 if it never has. */
+  followed: number;
+  /** The version of its file it has. */
   fileVersion?: string;
   /** When a change to its file was first noticed, while that may still be going on. */
   changing?: number;
+  /** Settles when the inline picture is up to date again after full screen. */
+  redrawing?: PromiseWithResolvers<void>;
   /** The errors the model has heard of. Undefined if the view isn't the model's, so it needn't hear of any. */
   told?: Set<string>;
 };
@@ -139,6 +145,8 @@ const SETTLE_MS = 8000;
 const MOVING_MS = 1000;
 /** How long after a change there can still be news of what was moving before. */
 const CHANGE_MS = 50;
+/** How long to wait for the inline picture after full screen. */
+const REDRAW_MS = 2000;
 const MAX_ERRORS = 12;
 /** A view that keeps finding new ways to fail has made its point. */
 const MAX_TOLD = 20;
@@ -170,6 +178,7 @@ export class Views {
   /** The view that is full screen. It covers all the others. */
   #full: View | undefined;
   #nextSnapshot = 1;
+  #lastFollowed = 0;
   #sweeper: NodeJS.Timeout | undefined;
   #tracker: NodeJS.Timeout | undefined;
   #follower: NodeJS.Timeout | undefined;
@@ -249,6 +258,7 @@ export class Views {
       usedAt: Date.now(),
       seenAt: Date.now(),
       posters: 0,
+      followed: 0,
       busy: 0,
       updates: [],
       waiters: new Set(),
@@ -279,6 +289,8 @@ export class Views {
     clearTimeout(view.resizing);
     this.#screen.remove(view.images.inline);
     view.open = view.follows = false;
+    // An earlier view of the same file takes over.
+    view.followed = 0;
     view.status = "closed";
     view.failure = undefined;
     view.behind = false;
@@ -384,11 +396,17 @@ export class Views {
 
   /** Shows something else in a view's place. If that fails, what it showed before comes back. */
   async replace(view: View, wanted: Wanted, signal?: AbortSignal): Promise<Outcome> {
-    const { kind, spec, title, height, updates } = view;
-    const before = { kind, spec, title, height, updates };
+    const { kind, spec, title, height, updates, told } = view;
+    const before = { kind, spec, title, height, updates, told };
     await this.#become(
       view,
-      { ...wanted, title: wanted.title ?? title, height, updates: [] },
+      {
+        ...wanted,
+        title: wanted.title ?? title,
+        height,
+        updates: [],
+        told: told && new Set(),
+      },
       signal,
     );
     const outcome = await this.settle(view, signal);
@@ -400,7 +418,7 @@ export class Views {
 
   async #become(
     view: View,
-    content: Wanted & Pick<View, "updates">,
+    content: Wanted & Pick<View, "updates" | "told">,
     signal?: AbortSignal,
   ): Promise<void> {
     await unlessAborted(this.renderer.start(), signal);
@@ -416,7 +434,6 @@ export class Views {
       caption: undefined,
     });
     view.usedAt = view.seenAt = Date.now();
-    view.told?.clear();
     this.#open(view, this.#asked(view));
   }
 
@@ -424,20 +441,28 @@ export class Views {
 
   /** Makes a view show its file again when that changes, instead of any earlier view of the same file. */
   #follow(view: View): void {
-    const file = fileOf(view.spec);
-    for (const other of this.#views.values()) {
-      if (other !== view && other.follows && fileOf(other.spec) === file) {
-        other.follows = false;
-      }
-    }
-    view.follows = file !== undefined;
+    view.follows = fileOf(view.spec) !== undefined;
+    view.followed = ++this.#lastFollowed;
     view.fileVersion = fileVersion(view.spec);
     view.changing = undefined;
   }
 
+  /** Whether a view follows its file and is the newest one of it. A newer one that was stopped still counts. */
+  #isFollowing(view: View): boolean {
+    if (view.follows !== true) {
+      return false;
+    }
+    const file = fileOf(view.spec);
+    return ![...this.#views.values()].some(
+      (other) => other.followed > view.followed && fileOf(other.spec) === file,
+    );
+  }
+
   /** Looks for changes to the files that views show. Asking is enough, and works on every file system. */
   async followFiles(now = Date.now()): Promise<void> {
-    const views = [...this.#views.values()].filter((view) => view.follows && view.busy === 0);
+    const views = [...this.#views.values()].filter(
+      (view) => view.busy === 0 && this.#isFollowing(view),
+    );
     await Promise.all(views.map((view) => this.refresh(view, now)));
   }
 
@@ -447,12 +472,12 @@ export class Views {
    */
   async refresh(view: View, now?: number): Promise<boolean> {
     const file = fileOf(view.spec);
-    if (!view.follows || file === undefined) {
+    if (file === undefined || !this.#isFollowing(view)) {
       return false;
     }
     const was = view.fileVersion;
     const info = await stat(file).catch(() => undefined);
-    if (view.fileVersion !== was || !view.follows) {
+    if (view.fileVersion !== was || !this.#isFollowing(view)) {
       return false;
     }
     const version = versionOf(info);
@@ -476,12 +501,16 @@ export class Views {
     const { spec } = view;
     if (isPage(view.kind)) {
       // The user may have followed a link to somewhere else.
-      if (!view.open || plain(view.page.url ?? spec.url) !== plain(spec.url)) {
+      if (plain(view.page.url ?? spec.url) !== plain(spec.url)) {
         return false;
       }
-      this.#unsettle(view, view.settled ? 0 : CHANGE_MS);
-      this.#send(view, { op: "reload" });
-      return true;
+      if (view.open) {
+        view.told?.clear();
+        this.#unsettle(view, view.settled ? 0 : CHANGE_MS);
+        this.#send(view, { op: "reload" });
+        this.#letThrough(view);
+        return true;
+      }
     }
     try {
       await this.renderer.start();
@@ -489,7 +518,7 @@ export class Views {
       // The last picture stays. Opening the view says what's wrong.
       return false;
     }
-    if (!view.follows || view.spec !== spec) {
+    if (!this.#isFollowing(view) || view.spec !== spec) {
       return false;
     }
     view.told?.clear();
@@ -541,6 +570,7 @@ export class Views {
     const updates = view.updates.length;
     this.#unsettle(view, view.settled ? 0 : CHANGE_MS);
     make();
+    this.#letThrough(view);
     const outcome = await this.settle(view, signal);
     if (outcome.failed !== undefined && view.updates.length > updates) {
       // Forget what failed, so a second try doesn't apply it twice.
@@ -560,18 +590,34 @@ export class Views {
   }
 
   reload(view: View): void {
+    view.told?.clear();
     this.#follow(view);
     this.input(view, { op: "reload" });
   }
 
   /** Sends a page to another address, and remembers it for when the view runs again. */
   navigate(view: View, url: string): void {
+    view.told?.clear();
     this.input(view, { op: "navigate", url });
     // An HTML document becomes a page here, or it would come back when the view runs again.
     view.kind = "page";
     view.spec = { url, zoom: view.spec.zoom };
     view.caption = undefined;
     this.#follow(view);
+  }
+
+  /** Stops a view until it's needed again, which it is when its file changes. */
+  #rest(view: View): void {
+    const { follows } = view;
+    this.freeze(view);
+    view.follows = follows;
+  }
+
+  /** Waits for the inline picture of a view that has just left full screen. Until then, only an old one exists. */
+  async redrawn(view: View): Promise<void> {
+    if (view.open && view.redrawing !== undefined) {
+      await Promise.race([view.redrawing.promise, sleep(REDRAW_MS, undefined, { ref: false })]);
+    }
   }
 
   /** Stops a view and keeps its last picture, whatever happens to its file. */
@@ -809,6 +855,7 @@ export class Views {
     view.hover = view.dialog = view.menu = undefined;
     this.#screen.remove(view.images.full);
     if (view.open) {
+      view.redrawing ??= Promise.withResolvers();
       this.#resize(view, this.#wantInline(view));
       this.#nudge(view);
     }
@@ -835,6 +882,14 @@ export class Views {
         view.drawnOn = undefined;
         this.#screen.redraw();
       }
+    }
+  }
+
+  /** Lets a view whose frames are held back send the one that shows a change. If it never settles, nothing else does. */
+  #letThrough(view: View): void {
+    if (view.behind && view.open) {
+      view.behind = false;
+      this.#send(view, { op: "credit" });
     }
   }
 
@@ -1008,7 +1063,10 @@ export class Views {
       case "page":
         if (event.loading === true && !view.page.loading) {
           view.problems = 0;
-          view.told?.clear();
+          // Otherwise this is part of opening or changing it, and whoever did that knows what the model has heard.
+          if (view.ready) {
+            view.told?.clear();
+          }
         } else if (event.loading === false) {
           this.#arrived(view, "loaded");
           if (view.ready) {
@@ -1084,10 +1142,14 @@ export class Views {
       ack(false, false);
       return;
     }
+    const fresh = Date.now() >= view.progress.from;
     if (!this.#screen.canDraw) {
-      // Keep the first frame; snapshots don't need more.
-      ack(true, false);
-      this.#arrived(view, "painted");
+      if (fresh) {
+        this.#arrived(view, "painted");
+      }
+      // One frame shows that a change is there; snapshots don't need more.
+      view.behind = view.progress.painted === true;
+      ack(true, !view.behind);
       return;
     }
     const fits =
@@ -1107,13 +1169,18 @@ export class Views {
       setTimeout(() => this.#send(view, { op: "credit" }), RETRY_MS).unref();
       return;
     }
-    if (Date.now() >= view.progress.from) {
+    if (fresh) {
       this.#arrived(view, "painted");
     }
     await this.#screen.drained();
-    // Nobody can see this view, so it waits with its next frame until #uncover() asks for it.
-    view.behind = this.#activity(view) === "background";
+    // Nobody can see this view, so once it has shown its last change, it waits with its next frame until
+    // #uncover() or another change asks for it.
+    view.behind = this.#activity(view) === "background" && view.progress.painted === true;
     ack(true, !view.behind);
+    if (place === "inline") {
+      view.redrawing?.resolve();
+      view.redrawing = undefined;
+    }
   }
 
   #onDown(why: string): void {
@@ -1158,7 +1225,7 @@ export class Views {
       .filter((view) => view.busy === 0 && view.place === "inline" && !entering(view))
       .sort((a, b) => Number(a.onScreen === true) - Number(b.onScreen === true));
     for (const view of oldestFirst.slice(0, Math.max(0, live.length - this.#options.liveViews))) {
-      this.freeze(view);
+      this.#rest(view);
     }
   }
 
@@ -1176,10 +1243,7 @@ export class Views {
         view.onScreen !== true &&
         Math.max(view.usedAt, view.seenAt) < oldest
       ) {
-        const { follows } = view;
-        this.freeze(view);
-        // It only rests, so a change to its file wakes it.
-        view.follows = follows;
+        this.#rest(view);
       }
     }
   }

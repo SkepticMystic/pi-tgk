@@ -25,7 +25,7 @@ say({
   malloc: process.env.MALLOC_MMAP_THRESHOLD_,
 });
 say({ event: "ladybird", ok: true });
-// Charts can ask for bad behavior: {"fake": "late-layout" | "wrong-frame" | "slow" | "animated" | "fatal"}.
+// Charts can ask for bad behavior: {"fake": "late-layout" | "wrong-frame" | "slow" | "animated" | "endless" | "fatal"}.
 // Images called large.png or small.png have a size of their own.
 const natural = new Map();
 const refused = new Map();
@@ -33,6 +33,16 @@ const frames = new Map();
 const sizes = new Map();
 const animated = new Set();
 const acting = new Set();
+// Charts that never stop moving, and whether each may send a frame.
+const endless = new Map();
+setInterval(() => {
+  for (const [view, credit] of endless) {
+    if (credit) {
+      endless.set(view, false);
+      frame(view, sizes.get(view));
+    }
+  }
+}, 10).unref();
 // Charts come as JavaScript, which the real one runs the same way.
 const optionOf = (source) => {
   const scope = { myChart: { on() {} } };
@@ -93,11 +103,18 @@ createInterface({ input: process.stdin })
         acting.add(view);
         say({ event: "console", view, level: "info", text: 'tgk:action "too early"' });
       }
+      if (request.spec?.html?.includes("says it loads")) {
+        say({ event: "page", view, loading: true });
+        say({ event: "page", view, loading: false });
+      }
       if (request.spec?.html?.includes("throw"))
         say({ event: "console", view, level: "error", text: "boom \x1b[31m" });
       writeFileSync(`${cache}/${view}-${size.cols}x${size.rows}.png`, Buffer.from(PNG, "base64"));
       say({ event: "poster", view, file: "", generation: 1, ...size });
-      if (op === "open" && fake === "animated") {
+      if (op === "open" && fake === "endless") {
+        endless.set(view, false);
+        say({ event: "drawn", view });
+      } else if (op === "open" && fake === "animated") {
         say({ event: "drawn", view });
         setTimeout(() => {
           say({ event: "console", view, level: "error", text: "late" });
@@ -115,6 +132,8 @@ createInterface({ input: process.stdin })
         say({ event: "page", view, title: "Inbox" });
         setTimeout(() => say({ event: "page", view, title: "(1) Inbox" }), 100);
       }
+    } else if (endless.has(view) && ["ack", "credit", "update"].includes(op)) {
+      if (op === "credit" || request.credit) endless.set(view, true);
     } else if (op === "update" && request.update.fake === "crash") {
       process.exit(3);
     } else if (op === "update" && request.update.fake === "fatal") {

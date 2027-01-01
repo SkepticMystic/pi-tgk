@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, test, vi } from "vite-plus/test";
 import type { TUI } from "@earendil-works/pi-tui";
 import { Card } from "../src/card.ts";
@@ -10,7 +11,7 @@ import { placeholderRows } from "../src/kitty.ts";
 import { Renderer } from "../src/renderer.ts";
 import { Screen } from "../src/screen.ts";
 import { wantedFrom } from "../src/specs.ts";
-import { attachLooks, close, type Host, show, update } from "../src/tools.ts";
+import { attachLooks, close, type Host, lateErrors, show, update } from "../src/tools.ts";
 import { Views } from "../src/views.ts";
 
 const FAKE = join(import.meta.dirname, "fixtures", "fake-tg.mjs");
@@ -193,7 +194,7 @@ test("closing a view removes its picture for good", async () => {
   const view = await showChart({ views, host });
   const card = new Card({ view, views, screen, theme, shortcut: "", onOpen() {} });
   assert.ok(card.render(80).length > 1);
-  close(host, { view: view.id });
+  await close(host, { view: view.id });
   assert.ok(written.at(-1)!.includes(`a=d,d=I,i=${view.images.inline}`));
   const lines = card.render(80);
   assert.equal(lines.length, 1);
@@ -204,8 +205,8 @@ test("closing a view removes its picture for good", async () => {
     update(host, { view: view.id, option: {} }, undefined, tuiContext),
     /was closed/,
   );
-  assert.throws(() => close(host, { view: view.id }), /was closed/);
-  assert.throws(() => close(host, { view: "nope" }), /no view "nope"/);
+  await assert.rejects(close(host, { view: view.id }), /was closed/);
+  await assert.rejects(close(host, { view: "nope" }), /no view "nope"/);
 });
 
 test("a view closed while it starts or draws stays closed", async () => {
@@ -235,10 +236,25 @@ test("a view can be stopped with its last picture kept, and runs again when upda
   const { views, host } = setup();
   const view = await showChart({ views, host });
   const { cells } = view;
-  close(host, { view: view.id, keep: true });
+  await close(host, { view: view.id, keep: true });
   assert.deepEqual([view.open, view.status, view.cells], [false, "still", cells]);
   await update(host, { view: view.id, option: {} }, undefined, tuiContext);
   assert.equal(view.open, true);
+});
+
+test("a view stopped while full screen first draws its picture in the transcript again", async () => {
+  const { views, host, requests } = setup();
+  const view = await showChart({ views, host });
+  host.dismiss = (shown) => views.closeFull(shown);
+  await views.openFull(view, { cols: 100, rows: 38 });
+  await until(() => requests().filter(({ op }) => op === "ack").length === 2);
+  await close(host, { view: view.id, keep: true });
+  await until(() => requests().some(({ op }) => op === "freeze"));
+  const ops = requests().map(({ op }) => op);
+  assert.ok(
+    ops.slice(ops.lastIndexOf("resize"), ops.indexOf("freeze")).includes("ack"),
+    "stopped before the picture was there",
+  );
 });
 
 test("the oldest views freeze past the limit, and images do not count", async () => {
@@ -828,6 +844,58 @@ test("a tool call doesn't wait for a chart's entry animation, unless it wants to
   assert.match(textOf(looked), /- late/);
 });
 
+test("a change to a chart that never stops moving is answered even if nobody sees it", async () => {
+  for (const draws of [true, false]) {
+    const { views, host, tui, requests } = setup({ draws });
+    Object.assign(tui, { getScreenLines: () => [] });
+    const chart = { fake: "endless" };
+    const { details } = await show(host, { chart }, undefined, undefined, tuiContext);
+    views.track(Date.now() + 1500);
+    const held = () => requests().findLast(({ op }) => op === "ack")?.credit === false;
+    await until(held);
+    const from = Date.now();
+    const input = { view: details.view!, option: {} };
+    assert.match(textOf(await update(host, input, undefined, tuiContext)), /^(Updated|Rendered)/);
+    assert.ok(Date.now() - from < 2000);
+    // It goes back to waiting.
+    await until(held);
+  }
+});
+
+test("the model hears of errors in HTML, but not in a remote page it led to", async () => {
+  const { views, host } = setup();
+  for (const [url, heard] of [
+    ["https://example.com/", false],
+    ["about:srcdoc", true],
+  ] as const) {
+    const { details } = await show(host, { html: "x" }, undefined, undefined, tuiContext);
+    const view = views.get(details.view!)!;
+    view.page.url = url;
+    views.input(view, { op: "key", key: "x" });
+    await until(() => view.problems === 1);
+    assert.equal(lateErrors(host)?.includes(view.id) ?? false, heard, url);
+  }
+});
+
+test("a failed replacement doesn't make old errors news again", async () => {
+  const { views, host } = setup();
+  const html = "<script>throw 1</script> says it loads";
+  const shown = await show(host, { html }, undefined, undefined, tuiContext);
+  assert.match(textOf(shown), /boom/);
+  const view = views.get(shown.details.view!)!;
+  await assert.rejects(
+    update(host, { view: view.id, image: "missing.png" }, undefined, tuiContext),
+    /did before/,
+  );
+  await until(() => view.problems === 1);
+  assert.equal(lateErrors(host), undefined);
+  // After a reload it is news: whoever changed the page may have meant to fix it.
+  await views.change(view, () => views.reload(view));
+  views.input(view, { op: "key", key: "x" });
+  await until(() => view.problems === 1);
+  assert.match(lateErrors(host)!, /trouble/);
+});
+
 test("an update is answered with the frame that shows it", async () => {
   const { views, host } = setup();
   const view = await showChart({ views, host });
@@ -868,6 +936,7 @@ const workspace = () => {
   const cwd = mkdtempSync(join(tmpdir(), "pi-tgk-cwd-"));
   cleanups.push(async () => rmSync(cwd, { recursive: true, force: true }));
   return {
+    path: (name: string) => join(cwd, name),
     write: (name: string, text: string) => writeFileSync(join(cwd, name), text),
     remove: (name: string) => rmSync(join(cwd, name)),
     ctx: { cwd, mode: "tui", hasUI: true } as never,
@@ -956,10 +1025,57 @@ test("only the newest view of a file follows it, and only until it's stopped", a
     requests().filter(({ op, view }) => op === "open" && view === id).length;
   await until(() => opened(second.id) === 2);
   assert.equal(opened(first.id), 1);
-  close(host, { view: second.id, keep: true });
+  await close(host, { view: second.id, keep: true });
   write("plot.png", "three");
   await views.followFiles(later());
   assert.equal(second.open, false);
+});
+
+test("an earlier view follows the file again once the newest is closed or shows something else", async () => {
+  const { views, host, requests } = setup();
+  const { write, ctx } = workspace();
+  write("plot.png", "1");
+  const add = async () =>
+    views.get((await show(host, { image: "plot.png" }, undefined, undefined, ctx)).details.view!)!;
+  const first = await add();
+  const opened = () =>
+    requests().filter(({ op, view }) => op === "open" && view === first.id).length;
+  await close(host, { view: (await add()).id });
+  write("plot.png", "two");
+  await views.followFiles(later());
+  await until(() => opened() === 2);
+  await update(host, { view: (await add()).id, svg: "<svg/>" }, undefined, ctx);
+  write("plot.png", "three");
+  await views.followFiles(later());
+  await until(() => opened() === 3);
+});
+
+test("a local page stopped by the limit on live views wakes when its file changes", async () => {
+  const { views, host } = setup({ liveViews: 1 });
+  const { write, ctx } = workspace();
+  write("page.html", "1");
+  const { details } = await show(host, { url: "page.html" }, undefined, undefined, ctx);
+  const view = views.get(details.view!)!;
+  view.usedAt -= 1000;
+  const chart = await showChart({ views, host });
+  assert.deepEqual([view.open, chart.open], [false, true]);
+  chart.usedAt -= 1000;
+  write("page.html", "two");
+  await views.followFiles(later());
+  assert.deepEqual([view.open, chart.open], [true, false]);
+});
+
+test("a local page given as a file address reloads too", async () => {
+  const { views, host, requests } = setup();
+  const { write, path, ctx } = workspace();
+  write("my page.html", "1");
+  const url = `file://localhost${path("my page.html")}`;
+  const { details } = await show(host, { url }, undefined, undefined, ctx);
+  // As the renderer reports it.
+  views.get(details.view!)!.page.url = pathToFileURL(path("my page.html")).href;
+  write("my page.html", "two");
+  await views.followFiles(later());
+  await until(() => requests().some(({ op }) => op === "reload"));
 });
 
 test("a local page reloads when its file changes, unless the user has left it", async () => {

@@ -551,17 +551,24 @@ test("a reply that has left the transcript stops asking for redraws", async () =
   assert.equal(pi.refreshes(), 1);
 });
 
-test("a reply shows a file as it is now, not as it was for an earlier reply", async () => {
+test("a file in a reply stays one view as it changes, and stays closed", async () => {
   const pi = await load();
   const block = '```tgk\n{"image":"plot.png"}\n```';
-  const opened = () => pi.requests().filter(({ op }) => op === "open").length;
+  const opened = () =>
+    pi
+      .requests()
+      .filter(({ op }) => op === "open")
+      .map(({ view }) => view);
   writeFileSync(join(pi.directory, "plot.png"), "one");
   pi.reply(block);
-  await until(() => opened() === 1);
-  pi.reply(block);
+  await until(() => opened().length === 1);
   writeFileSync(join(pi.directory, "plot.png"), "another");
   pi.reply(block);
-  await until(() => opened() === 2);
+  await until(() => opened().length === 2);
+  assert.equal(new Set(opened()).size, 1);
+  await pi.commands.get("tgk").handler("close", pi.ctx);
+  writeFileSync(join(pi.directory, "plot.png"), "a third");
+  assert.match(pi.reply(block), /closed`$/);
 });
 
 test("a reply says so when its view can't be started from it", async () => {

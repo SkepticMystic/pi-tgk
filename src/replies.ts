@@ -9,7 +9,6 @@ import type { MarkdownTransformContext, Theme } from "@earendil-works/pi-coding-
 import { Marked, type Tokens } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
 import { heading } from "./card.ts";
-import { fileVersion } from "./files.ts";
 import { placeholderRows } from "./kitty.ts";
 import type { Screen } from "./screen.ts";
 import { printable, type ShowInput, type Wanted, wantedFrom } from "./specs.ts";
@@ -112,9 +111,9 @@ export class Replies {
       this.#missed = true;
       return "";
     }
-    // The same block always gets the same id, so that a resumed session finds its picture. When the file it names
-    // has changed, it's another picture.
-    const id = `r${hash("sha256", JSON.stringify([wanted, fileVersion(wanted.spec)]), "hex").slice(0, 16)}`;
+    // The same block always gets the same id, so that a resumed session finds its picture and knows if it was closed.
+    // The view follows the file it names. Sessions saved by 0.1.4 have ids made with the empty string.
+    const id = `r${hash("sha256", JSON.stringify([wanted, ""]), "hex").slice(0, 16)}`;
     const width = context.availableWidth;
     const view =
       views.get(id) ?? views.restore(id, wanted, views.posterCells(id, width, wanted.height));

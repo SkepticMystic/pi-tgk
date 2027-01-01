@@ -261,12 +261,13 @@ export async function update(
 }
 
 /** Removes a view, or only stops it. */
-export function close(host: Host, input: Static<typeof closeParameters>): Result {
+export async function close(host: Host, input: Static<typeof closeParameters>): Promise<Result> {
   const view = find(host, input.view);
   const kind = KIND_NAMES[view.kind];
   host.dismiss(view);
   let text: string;
   if (input.keep === true) {
+    await host.views.redrawn(view);
     host.views.freeze(view);
     text = `${kind} stopped (view ${view.id}). Its last picture stays in the transcript, and it runs again if the user opens it or you update it.`;
   } else {
@@ -415,8 +416,9 @@ const TOLD_AT_ONCE = 3;
 export function lateErrors({ views }: Host, undrawn: readonly string[] = []): string | undefined {
   const lines = undrawn.map((why) => `- A block in your reply wasn't drawn: ${oneLine(why)}`);
   for (const view of views.list()) {
-    // What other people's pages log is no news to anyone.
-    if (view.kind === "page" && isRemote(view.page.url ?? view.spec.url ?? "")) {
+    // What other people's pages log is no news to anyone. HTML can lead to one too; its own address is about:srcdoc.
+    const address = view.page.url ?? view.spec.url;
+    if (address !== undefined && !address.startsWith("about:") && isRemote(address)) {
       continue;
     }
     const errors = untold(view);

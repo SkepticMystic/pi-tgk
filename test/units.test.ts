@@ -141,6 +141,8 @@ test("local pages become file URLs with their query and fragment, and addresses 
     assert.equal(url("my page.html"), file("my page.html"));
     assert.equal(url("odd#name.html"), file("odd#name.html"));
     assert.equal(url("/abs/x.html?q"), "file:///abs/x.html?q");
+    assert.equal(url("file:///abs/my page.html?q"), "file:///abs/my%20page.html?q");
+    assert.equal(url("file://localhost/abs/x.html"), "file:///abs/x.html");
     assert.equal(url("site.com/x.html"), file("site.com/x.html"));
     assert.equal(url("nonsense"), file("nonsense"));
     for (const address of [

@@ -8,6 +8,9 @@
 - The model hears of errors that come after its answer, such as one in a tooltip or after an edit, and of charts in its replies that couldn't be drawn. It hears of them with its next turn, so they never start one.
 - Other extensions can listen for clicks on a full-screen chart, and for what a page reports. Nothing in pi-tgk uses them yet.
 - Fixed: pi's question before showing a page was hidden behind a full-screen view but still got the keys, so typing in a page could approve another one. It now waits until you leave full screen, and the bottom line says so.
+- Fixed: a view that the model stopped while it was full screen kept its picture from before that.
+- Fixed: a `tgk` block that names a file became another view each time the file changed, even after you had closed it.
+- Fixed: changing a chart that never stops moving still took 8 seconds while it was out of sight.
 - The first picture of a session comes sooner: the renderer starts while the model is still writing its call.
 - In pi's regular mode, moving the mouse over a full-screen view no longer makes pi draw the whole transcript for every movement.
 - On Linux, the renderer gives memory back after views freeze instead of holding on to it.

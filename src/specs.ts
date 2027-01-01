@@ -199,7 +199,8 @@ function hasScheme(text: string): boolean {
 // error page, where the renderer never answers for a bare path that doesn't exist.
 function pageAddress(address: string, cwd: string): string {
   if (hasScheme(address)) {
-    return address;
+    // Written as the renderer reports it, to tell whether the page is still there.
+    return /^file:/i.test(address) && URL.canParse(address) ? new URL(address).href : address;
   }
   const exists = existsSync(localPath(address, cwd));
   const name = exists ? address : address.replace(/[?#].*$/s, "");
